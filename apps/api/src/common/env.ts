@@ -19,6 +19,9 @@ loadRootEnvironment();
 
 const schema = z.object({
   DATABASE_URL: z.string().url(),
+  INTERNAL_ASSERTION_PUBLIC_KEY: z.string().min(1),
+  INTERNAL_ASSERTION_ISSUER: z.string().default('tuma-next-bff'),
+  INTERNAL_ASSERTION_AUDIENCE: z.string().default('tuma-api'),
   PORT: z.coerce.number().int().positive().default(4000),
   CORS_ORIGIN: z.string().default('http://localhost:3000'),
 });
@@ -26,6 +29,9 @@ const schema = z.object({
 export function getApiEnv() {
   return schema.parse({
     DATABASE_URL: process.env.DATABASE_URL,
+    INTERNAL_ASSERTION_PUBLIC_KEY: process.env.INTERNAL_ASSERTION_PUBLIC_KEY,
+    INTERNAL_ASSERTION_ISSUER: process.env.INTERNAL_ASSERTION_ISSUER,
+    INTERNAL_ASSERTION_AUDIENCE: process.env.INTERNAL_ASSERTION_AUDIENCE,
     PORT: process.env.API_PORT ?? process.env.PORT,
     CORS_ORIGIN: process.env.API_CORS_ORIGIN,
   });

@@ -7,6 +7,7 @@
     "dev:api": "ts-node-dev --respawn --transpile-only --project apps/api/tsconfig.json apps/api/src/main.ts",
     "build": "next build",
     "build:api": "tsc -p apps/api/tsconfig.json",
+    "test:api": "npm run build:api && node --test apps/api/test/*.test.mjs",
     "start": "next start",
     "start:api": "node apps/api/dist/main.js",
     "lint": "eslint .",
