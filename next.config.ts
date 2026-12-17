@@ -1,7 +1,5 @@
 import type { NextConfig } from "next";
 
-const nextConfig: NextConfig = {
-  typescript: { tsconfigPath: './tsconfig.json' },
-};
+const nextConfig: NextConfig = {};
 
 export default nextConfig;

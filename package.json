@@ -4,11 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "dev:api": "ts-node-dev --respawn --transpile-only --project apps/api/tsconfig.json apps/api/src/main.ts",
     "build": "next build",
-    "build:api": "tsc -p apps/api/tsconfig.json",
     "start": "next start",
-    "start:api": "node apps/api/dist/main.js",
     "lint": "eslint .",
     "db:init": "node scripts/db-init.mjs"
   },
@@ -16,19 +13,12 @@
     "@neon/auth": "^0.8.2",
     "@neon/config": "^1.14.17",
     "@neon/env": "^2.1.20",
-    "@nestjs/common": "^12.7.2",
-    "@nestjs/core": "^12.7.2",
-    "@nestjs/platform-express": "^12.7.2",
     "bcryptjs": "^3.0.2",
-    "class-transformer": "^0.5.1",
-    "class-validator": "^0.15.1",
     "jose": "^6.1.0",
-    "next": "^16.5.1",
+    "next": "^16.0.0",
     "pg": "^8.16.3",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.2",
     "zod": "^4.1.0"
   },
   "devDependencies": {
@@ -39,11 +29,8 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "eslint": "^9.36.0",
-    "eslint-config-next": "^16.5.1",
+    "eslint-config-next": "^16.0.0",
     "tailwindcss": "^4.1.14",
-    "ts-node": "^10.9.2",
-    "ts-node-dev": "^2.0.0",
-    "tsconfig-paths": "^4.2.0",
     "typescript": "^5.9.2"
   }
 }
