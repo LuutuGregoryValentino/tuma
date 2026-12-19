@@ -1,5 +1,6 @@
 node_modules/
 .next/
+next-env.d.ts
 out/
 build/
 dist/
@@ -14,3 +15,4 @@ pnpm-debug.log*
 .neon
 tsconfig.tsbuildinfo
 test_data/
+next-env.d.ts
