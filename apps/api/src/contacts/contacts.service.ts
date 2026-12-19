@@ -23,22 +23,69 @@ export class ContactsService {
   async create(ownerUserId: string, dto: CreateContactDto) {
     const input = normalizeContactInput(dto);
     assertHasContactMethod(input.phone, input.email);
-    const contact = await this.database.transaction(async (client) => {
-      const result = await client.query<ContactRow>(
-        `INSERT INTO contacts (owner_user_id, first_name, last_name, phone, normalized_phone,
-           email, normalized_email, custom_fields)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${contactColumns}`,
-        [ownerUserId, input.firstName, input.lastName, input.phone, input.normalizedPhone,
-          input.email, input.normalizedEmail, input.customFields ?? {}],
-      );
-      await client.query(
-        `INSERT INTO contact_channel_consents (contact_id, channel, state)
-         SELECT $1, channel, 'unknown' FROM unnest(ARRAY['sms','whatsapp','email']::text[]) AS channel`,
-        [result.rows[0].id],
-      );
-      return result.rows[0];
-    });
+    const contact = await this.database.transaction((client) => this.createInTransaction(client, ownerUserId, dto));
     return { contact, possibleDuplicates: await this.findDuplicates(ownerUserId, input.normalizedPhone, input.normalizedEmail, contact.id) };
+  }
+
+  async createInTransaction(client: PoolClient, ownerUserId: string, dto: CreateContactDto) {
+    const input = normalizeContactInput(dto);
+    assertHasContactMethod(input.phone, input.email);
+    const result = await client.query<ContactRow>(
+      `INSERT INTO contacts (owner_user_id, first_name, last_name, phone, normalized_phone,
+         email, normalized_email, custom_fields)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${contactColumns}`,
+      [ownerUserId, input.firstName, input.lastName, input.phone, input.normalizedPhone,
+        input.email, input.normalizedEmail, input.customFields ?? {}],
+    );
+    await client.query(
+      `INSERT INTO contact_channel_consents (contact_id, channel, state)
+       SELECT $1, channel, 'unknown' FROM unnest(ARRAY['sms','whatsapp','email']::text[]) AS channel`,
+      [result.rows[0].id],
+    );
+    return result.rows[0];
+  }
+
+  async createManyInTransaction(
+    client: PoolClient,
+    ownerUserId: string,
+    inputRows: Array<{ rowNumber: number; firstName: string | null; lastName: string | null; phone: string | null; email: string | null; customFields: Record<string, string> }>,
+    contactListId: string | null,
+  ) {
+    const normalizedRows = inputRows.map((row) => {
+      const contact = normalizeContactInput(row);
+      assertHasContactMethod(contact.phone, contact.email);
+      return {
+        row_number: row.rowNumber, first_name: contact.firstName, last_name: contact.lastName,
+        phone: contact.phone, normalized_phone: contact.normalizedPhone, email: contact.email,
+        normalized_email: contact.normalizedEmail, custom_fields: contact.customFields ?? {},
+      };
+    });
+    if (!normalizedRows.length) return 0;
+    const result = await client.query<{ imported: string }>(
+      `WITH input AS (
+         SELECT * FROM jsonb_to_recordset($2::jsonb) AS x(
+           row_number integer, first_name text, last_name text, phone text, normalized_phone text,
+           email text, normalized_email text, custom_fields jsonb
+         )
+       ), inserted AS (
+         INSERT INTO contacts (owner_user_id, first_name, last_name, phone, normalized_phone,
+           email, normalized_email, custom_fields)
+         SELECT $1, first_name, last_name, phone, normalized_phone, email, normalized_email, custom_fields FROM input
+         RETURNING id
+       ), consents AS (
+         INSERT INTO contact_channel_consents (contact_id, channel, state)
+         SELECT inserted.id, channel, 'unknown' FROM inserted
+         CROSS JOIN unnest(ARRAY['sms','whatsapp','email']::text[]) AS channel
+         RETURNING contact_id
+       ), memberships AS (
+         INSERT INTO contact_list_memberships (owner_user_id, list_id, contact_id)
+         SELECT $1, $3::uuid, inserted.id FROM inserted WHERE $3::uuid IS NOT NULL
+         RETURNING contact_id
+       )
+       SELECT count(*)::text AS imported FROM inserted`,
+      [ownerUserId, JSON.stringify(normalizedRows), contactListId],
+    );
+    return Number(result.rows[0]?.imported ?? 0);
   }
 
   async list(ownerUserId: string, query: ListContactsQueryDto) {

@@ -115,3 +115,27 @@ CREATE TABLE IF NOT EXISTS contact_consent_events (
 
 CREATE INDEX IF NOT EXISTS contact_consent_events_contact_channel_idx
   ON contact_consent_events(contact_id, channel, occurred_at DESC);
+
+CREATE TABLE IF NOT EXISTS contact_import_batches (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  original_filename TEXT NOT NULL,
+  row_count INTEGER NOT NULL CHECK (row_count BETWEEN 0 AND 10000),
+  status TEXT NOT NULL DEFAULT 'review' CHECK (status IN ('review', 'completed', 'cancelled')),
+  headers JSONB NOT NULL CHECK (jsonb_typeof(headers) = 'array'),
+  mappings JSONB NOT NULL CHECK (jsonb_typeof(mappings) = 'object'),
+  staged_rows JSONB NOT NULL CHECK (jsonb_typeof(staged_rows) = 'array'),
+  summary JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(summary) = 'object'),
+  contact_list_id UUID,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  completed_at TIMESTAMPTZ,
+  CONSTRAINT contact_import_batches_id_owner_unique UNIQUE (id, owner_user_id),
+  CONSTRAINT contact_import_batches_list_owner_fk
+    FOREIGN KEY (contact_list_id, owner_user_id)
+    REFERENCES contact_lists(id, owner_user_id) ON DELETE SET NULL (contact_list_id)
+);
+
+CREATE INDEX IF NOT EXISTS contact_import_batches_owner_created_idx
+  ON contact_import_batches(owner_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS contact_import_batches_owner_status_idx
+  ON contact_import_batches(owner_user_id, status, created_at DESC);

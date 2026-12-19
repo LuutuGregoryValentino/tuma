@@ -1,5 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsEmail, IsIn, IsInt, IsObject, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, ValidateNested, ValidateIf } from 'class-validator';
 
 export class CreateContactDto {
   @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() || null : value) @IsString() @MaxLength(100) firstName?: string;
@@ -44,4 +44,36 @@ export class RecordConsentEventDto {
   @IsIn(['granted', 'withdrawn']) eventType!: 'granted' | 'withdrawn';
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value) @IsString() @MinLength(1) @MaxLength(100) source!: string;
   @IsOptional() @IsObject() evidence?: Record<string, unknown>;
+}
+
+export class ContactImportMappingDto {
+  @IsOptional() @ValidateIf((_object, value) => value !== null) @IsInt() @Min(0) firstName?: number | null;
+  @IsOptional() @ValidateIf((_object, value) => value !== null) @IsInt() @Min(0) lastName?: number | null;
+  @IsOptional() @ValidateIf((_object, value) => value !== null) @IsInt() @Min(0) phone?: number | null;
+  @IsOptional() @ValidateIf((_object, value) => value !== null) @IsInt() @Min(0) email?: number | null;
+}
+
+export class ContactImportRowChangeDto {
+  @IsInt() @Min(1) rowNumber!: number;
+  @IsOptional() @IsBoolean() excluded?: boolean;
+  @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() || null : value) @IsString() @MaxLength(100) firstName?: string | null;
+  @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() || null : value) @IsString() @MaxLength(100) lastName?: string | null;
+  @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() || null : value) @IsString() @MaxLength(64) phone?: string | null;
+  @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim().toLowerCase() || null : value) @IsString() @MaxLength(254) email?: string | null;
+}
+
+export class ReviewContactImportDto {
+  @IsOptional() @ValidateNested() @Type(() => ContactImportMappingDto) mappings?: ContactImportMappingDto;
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => ContactImportRowChangeDto) changes?: ContactImportRowChangeDto[];
+}
+
+export class ContactImportRowsQueryDto {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) page = 1;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit = 50;
+  @IsOptional() @IsIn(['all', 'valid', 'duplicate', 'invalid']) status: 'all' | 'valid' | 'duplicate' | 'invalid' = 'all';
+}
+
+export class ConfirmContactImportDto {
+  @IsOptional() @IsUUID() listId?: string;
+  @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() : value) @IsString() @MinLength(1) @MaxLength(100) createListName?: string;
 }
