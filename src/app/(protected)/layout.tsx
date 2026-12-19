@@ -1,9 +1,11 @@
-import { NavBar } from "@/components/nav-bar";
-import { requireUser } from "@/lib/auth";
+import { AppShell } from '@/components/app-shell';
+import { getUserById, requireUser } from '@/lib/auth';
 
-export const dynamic = "force-dynamic";
+export const dynamic = 'force-dynamic';
 
 export default async function ProtectedLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  await requireUser();
-  return <><NavBar signedIn /><main className="mx-auto min-h-[calc(100vh-65px)] max-w-6xl px-6 py-10">{children}</main></>;
+  const session = await requireUser();
+  const user = await getUserById(session.userId);
+  if (!user) return null;
+  return <AppShell user={user}>{children}</AppShell>;
 }

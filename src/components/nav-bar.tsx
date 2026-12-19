@@ -2,11 +2,11 @@ import Link from "next/link";
 
 export function NavBar({ signedIn = false }: { signedIn?: boolean }) {
   return (
-    <header className="border-b border-slate-200 bg-white">
-      <nav className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4" aria-label="Main navigation">
-        <Link href="/" className="text-lg font-bold tracking-tight text-emerald-800">tuma<span className="text-slate-400">.</span></Link>
-        <div className="flex items-center gap-5 text-sm font-medium text-slate-600">
-          {signedIn ? <><Link href="/dashboard" className="hover:text-emerald-800">Dashboard</Link><Link href="/admin" className="hover:text-emerald-800">Admin</Link><form action="/api/auth/logout" method="post"><button className="rounded-lg border border-slate-200 px-3 py-2 hover:bg-slate-50">Log out</button></form></> : <><Link href="/login" className="hover:text-emerald-800">Log in</Link><Link href="/register" className="rounded-lg bg-emerald-800 px-4 py-2 text-white hover:bg-emerald-900">Get started</Link></>}
+    <header className="border-b border-[var(--border)] bg-white">
+      <nav className="mx-auto flex max-w-7xl items-center justify-between px-5 py-4 sm:px-8" aria-label="Main navigation">
+        <Link href="/" className="flex items-center gap-2.5 text-xl font-bold tracking-tight text-[var(--brand-navy)]"><span className="grid size-9 place-items-center rounded-xl bg-[var(--brand-teal)] text-white">t</span>tuma<span className="-ml-2 text-[var(--brand-teal)]">.</span></Link>
+        <div className="flex items-center gap-4 text-sm font-semibold text-[var(--text-body)] sm:gap-6">
+          {signedIn ? <><Link href="/dashboard" className="hover:text-[var(--brand-teal)]">Overview</Link><form action="/api/auth/logout" method="post"><button className="rounded-xl border border-[var(--border)] px-4 py-2.5 hover:bg-[var(--surface-muted)]">Log out</button></form></> : <><Link href="/login" className="hover:text-[var(--brand-teal)]">Log in</Link><Link href="/register" className="primary-button px-4 py-2.5">Get started</Link></>}
         </div>
       </nav>
     </header>

@@ -1,6 +1,14 @@
-import Link from "next/link";
-import { NavBar } from "@/components/nav-bar";
+import Link from 'next/link';
+import { AuthFrame } from '@/components/auth-frame';
+import { Icon } from '@/components/icons';
 
 export default function RegisterPage() {
-  return <><NavBar /><main className="mx-auto max-w-md px-6 py-16"><h1 className="text-3xl font-semibold">Create your account</h1><p className="mt-2 text-slate-600">Start with a workspace of your own.</p><form action="/api/auth/register" method="post" className="mt-8 space-y-4"><label className="block text-sm font-medium">Name<input required name="name" autoComplete="name" className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5" /></label><label className="block text-sm font-medium">Email<input required type="email" name="email" autoComplete="email" className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5" /></label><label className="block text-sm font-medium">Password<input required minLength={12} type="password" name="password" autoComplete="new-password" className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5" /><span className="mt-1 block text-xs text-slate-500">Use at least 12 characters.</span></label><button className="w-full rounded-lg bg-emerald-800 px-4 py-3 font-medium text-white">Create account</button></form><p className="mt-6 text-sm text-slate-600">Already registered? <Link className="font-medium text-emerald-800" href="/login">Log in</Link></p></main></>;
+  return <AuthFrame heading="Create your account" description="Set up your workspace and start connecting with your customers." accent="A better way to communicate" footer={<>Already have an account? <Link className="font-semibold text-[var(--brand-teal)] hover:text-[var(--brand-teal-hover)]" href="/login">Log in</Link></>}>
+    <form action="/api/auth/register" method="post" className="mt-8 space-y-4">
+      <label className="block text-sm font-semibold text-[var(--text-body)]">Your name<input required name="name" autoComplete="name" placeholder="Name" className="field mt-2" /></label>
+      <label className="block text-sm font-semibold text-[var(--text-body)]">Email address<input required type="email" name="email" autoComplete="email" placeholder="you@company.com" className="field mt-2" /></label>
+      <label className="block text-sm font-semibold text-[var(--text-body)]">Password<input required minLength={12} type="password" name="password" autoComplete="new-password" placeholder="At least 12 characters" className="field mt-2" /><span className="mt-2 block text-xs font-normal text-[var(--text-secondary)]">Use 12–128 characters for your password.</span></label>
+      <button className="primary-button w-full py-3">Create account <Icon name="arrow" size={17} /></button>
+    </form>
+  </AuthFrame>;
 }
