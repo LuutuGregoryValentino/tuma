@@ -3,7 +3,7 @@ import { AuthenticationGuard } from '../auth/authentication.guard';
 import { CurrentUser } from '../auth/auth.controller';
 import type { AuthenticatedRequest } from '../auth/authenticated-user';
 import { ContactListsService } from './contact-lists.service';
-import { CreateContactListDto, ListContactListsQueryDto, UpdateContactListDto } from './contact.dto';
+import { CreateContactListDto, ListContactListsQueryDto, ListContactMembersQueryDto, UpdateContactListDto } from './contact.dto';
 
 @Controller('contact-lists')
 @UseGuards(AuthenticationGuard)
@@ -21,8 +21,8 @@ export class ContactListsController {
   }
 
   @Get(':id')
-  get(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string) {
-    return this.lists.get(user.id, id);
+  get(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string, @Query() query: ListContactMembersQueryDto) {
+    return this.lists.get(user.id, id, query);
   }
 
   @Patch(':id')

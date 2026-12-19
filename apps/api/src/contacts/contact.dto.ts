@@ -1,5 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, ValidateNested, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, ValidateNested, ValidateIf } from 'class-validator';
 
 export class CreateContactDto {
   @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() || null : value) @IsString() @MaxLength(100) firstName?: string;
@@ -7,6 +7,7 @@ export class CreateContactDto {
   @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() || null : value) @IsString() @MaxLength(64) phone?: string;
   @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim().toLowerCase() || null : value) @IsEmail() @MaxLength(254) email?: string;
   @IsOptional() @IsObject() customFields?: Record<string, unknown>;
+  @IsOptional() @IsUUID() listId?: string;
 }
 
 export class UpdateContactDto {
@@ -22,6 +23,14 @@ export class ListContactsQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page = 1;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit = 25;
   @IsOptional() @Transform(({ value }) => value === 'true' ? true : value === 'false' ? false : value) @IsBoolean() includeArchived = false;
+  @IsOptional() @IsIn(['active', 'archived', 'all']) status?: 'active' | 'archived' | 'all';
+  @IsOptional() @IsUUID() listId?: string;
+  @IsOptional() @IsUUID() excludeListId?: string;
+  @IsOptional() @IsIn(['phone', 'email', 'both', 'either', 'none']) method?: 'phone' | 'email' | 'both' | 'either' | 'none';
+}
+
+export class BulkContactsDto {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(100) @IsUUID('4', { each: true }) ids!: string[];
 }
 
 export class CreateContactListDto {
@@ -37,6 +46,12 @@ export class UpdateContactListDto {
 export class ListContactListsQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page = 1;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit = 25;
+}
+
+export class ListContactMembersQueryDto {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) page = 1;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit = 25;
+  @IsOptional() @IsString() @MaxLength(200) q?: string;
 }
 
 export class RecordConsentEventDto {

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '@/components/icons';
 
 type Contact = { id: string; firstName: string | null; lastName: string | null; phone: string | null; email: string | null; createdAt: string };
-type ContactList = { id: string; name: string };
+export type ContactList = { id: string; name: string };
 type Page<T> = { data: T[]; pagination: { page: number; limit: number; total: number; pageCount: number } };
 type Summary = { totalRows: number; validRows: number; duplicateRows: number; invalidRows: number; excludedRows: number; rowsNeedingAttention: number; importedContacts?: number; skippedDuplicates?: number; invalidOrExcludedRows?: number; contactsAssignedToList?: number; contactListId?: string | null };
 type Mapping = { firstName: number | null; lastName: number | null; phone: number | null; email: number | null };
@@ -44,7 +44,7 @@ function Pagination({ page, pageCount, onPage }: { page: number; pageCount: numb
   return <div className="flex items-center justify-between gap-3 border-t border-[var(--border)] px-4 py-3"><p className="text-xs text-[var(--text-secondary)]">Page {page} of {Math.max(pageCount, 1)}</p><div className="flex gap-2"><button className="secondary-button px-3 py-2 text-xs disabled:opacity-40" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button><button className="secondary-button px-3 py-2 text-xs disabled:opacity-40" disabled={page >= pageCount} onClick={() => onPage(page + 1)}>Next</button></div></div>;
 }
 
-function ImportWizard({ onClose, lists, onImported }: { onClose: () => void; lists: ContactList[]; onImported: () => void }) {
+export function ImportWizard({ onClose, lists, onImported }: { onClose: () => void; lists: ContactList[]; onImported: () => void }) {
   const [step, setStep] = useState(0);
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);

@@ -1,7 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service';
-import type { CreateContactListDto, ListContactListsQueryDto, UpdateContactListDto } from './contact.dto';
+import type { CreateContactListDto, ListContactListsQueryDto, ListContactMembersQueryDto, UpdateContactListDto } from './contact.dto';
 
 type ContactListRow = { id: string; name: string; description: string | null; createdAt: Date; updatedAt: Date };
 const listColumns = `id, name, description, created_at AS "createdAt", updated_at AS "updatedAt"`;
@@ -26,22 +26,37 @@ export class ContactListsService {
     const count = await this.database.query<{ total: string }>('SELECT count(*) AS total FROM contact_lists WHERE owner_user_id=$1', [ownerUserId]);
     const total = Number(count.rows[0]?.total ?? 0);
     const result = await this.database.query<ContactListRow>(
-      `SELECT ${listColumns} FROM contact_lists WHERE owner_user_id=$1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
+      `SELECT ${listColumns},
+         (SELECT count(*) FROM contact_list_memberships m WHERE m.owner_user_id=contact_lists.owner_user_id AND m.list_id=contact_lists.id)::int AS "memberCount",
+         (SELECT count(*) FROM contact_list_memberships m JOIN contacts c ON c.id=m.contact_id AND c.owner_user_id=m.owner_user_id
+           WHERE m.owner_user_id=contact_lists.owner_user_id AND m.list_id=contact_lists.id AND c.archived_at IS NULL)::int AS "activeMemberCount"
+       FROM contact_lists WHERE owner_user_id=$1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
       [ownerUserId, query.limit, (query.page - 1) * query.limit],
     );
     return { data: result.rows, pagination: { page: query.page, limit: query.limit, total, pageCount: Math.ceil(total / query.limit) } };
   }
 
-  async get(ownerUserId: string, id: string) {
+  async get(ownerUserId: string, id: string, query: ListContactMembersQueryDto = { page: 1, limit: 25 }) {
     const list = await this.findOwned(ownerUserId, id);
+    const values: unknown[] = [ownerUserId, id];
+    const filter = query.q?.trim() ? `AND (p.first_name ILIKE $3 OR p.last_name ILIKE $3 OR p.phone ILIKE $3 OR p.email ILIKE $3 OR concat_ws(' ',p.first_name,p.last_name) ILIKE $3)` : '';
+    if (query.q?.trim()) values.push(`%${query.q.trim()}%`);
+    const count = await this.database.query<{ total: string }>(
+      `SELECT count(*) AS total FROM contact_list_memberships m JOIN contacts p
+        ON p.id=m.contact_id AND p.owner_user_id=m.owner_user_id
+       WHERE m.owner_user_id=$1 AND m.list_id=$2 ${filter}`, values,
+    );
+    const total = Number(count.rows[0]?.total ?? 0);
+    values.push(query.limit, (query.page - 1) * query.limit);
     const contacts = await this.database.query(
       `SELECT p.id, p.first_name AS "firstName", p.last_name AS "lastName", p.phone, p.email,
          p.archived_at AS "archivedAt", m.created_at AS "addedAt"
        FROM contact_list_memberships m JOIN contacts p
          ON p.id=m.contact_id AND p.owner_user_id=m.owner_user_id
-       WHERE m.owner_user_id=$1 AND m.list_id=$2 ORDER BY m.created_at DESC, p.id`, [ownerUserId, id],
+       WHERE m.owner_user_id=$1 AND m.list_id=$2 ${filter} ORDER BY m.created_at DESC, p.id
+       LIMIT $${values.length - 1} OFFSET $${values.length}`, values,
     );
-    return { ...list, contacts: contacts.rows };
+    return { ...list, contacts: contacts.rows, pagination: { page: query.page, limit: query.limit, total, pageCount: Math.ceil(total / query.limit) } };
   }
 
   async update(ownerUserId: string, id: string, dto: UpdateContactListDto) {
@@ -95,7 +110,11 @@ export class ContactListsService {
 
   private async findOwned(ownerUserId: string, id: string) {
     const result = await this.database.query<ContactListRow>(
-      `SELECT ${listColumns} FROM contact_lists WHERE owner_user_id=$1 AND id=$2`, [ownerUserId, id],
+      `SELECT ${listColumns},
+         (SELECT count(*) FROM contact_list_memberships m WHERE m.owner_user_id=contact_lists.owner_user_id AND m.list_id=contact_lists.id)::int AS "memberCount",
+         (SELECT count(*) FROM contact_list_memberships m JOIN contacts c ON c.id=m.contact_id AND c.owner_user_id=m.owner_user_id
+           WHERE m.owner_user_id=contact_lists.owner_user_id AND m.list_id=contact_lists.id AND c.archived_at IS NULL)::int AS "activeMemberCount"
+       FROM contact_lists WHERE owner_user_id=$1 AND id=$2`, [ownerUserId, id],
     );
     if (!result.rows[0]) throw new NotFoundException('Contact list not found.');
     return result.rows[0];

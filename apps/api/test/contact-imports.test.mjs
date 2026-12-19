@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BadRequestException, ConflictException, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException, PayloadTooLargeException, ServiceUnavailableException } from '@nestjs/common';
 import { ContactImportsService, buildImportReportCsv, suggestContactMappings } from '../dist/contacts/contact-imports.service.js';
 import { ContactsService } from '../dist/contacts/contacts.service.js';
 import { MAX_CSV_BYTES, MAX_CSV_ROWS, parseContactCsv } from '../dist/contacts/csv-parser.js';
@@ -42,15 +42,15 @@ class ImportDatabase {
       if (sql.includes("interval '1 hour'")) return { rows: [{ count: '0' }] };
     }
     if (sql.startsWith('INSERT INTO contact_import_batches')) {
-      this.batch = { id: 'batch-1', ownerUserId: values[0], originalFilename: values[1], rowCount: values[2], status: 'review', headers: values[3], mappings: values[4], stagedRows: values[5], summary: values[6], contactListId: null, createdAt: new Date(), completedAt: null };
+      this.batch = { id: 'batch-1', ownerUserId: values[0], originalFilename: values[1], rowCount: values[2], status: 'review', headers: JSON.parse(values[3]), mappings: JSON.parse(values[4]), stagedRows: JSON.parse(values[5]), summary: JSON.parse(values[6]), contactListId: null, createdAt: new Date(), completedAt: null };
       return { rows: [structuredClone(this.batch)], rowCount: 1 };
     }
     if (sql.startsWith('UPDATE contact_import_batches SET mappings=')) {
-      this.batch.mappings = values[2]; this.batch.stagedRows = values[3]; this.batch.summary = values[4];
+      this.batch.mappings = JSON.parse(values[2]); this.batch.stagedRows = JSON.parse(values[3]); this.batch.summary = JSON.parse(values[4]);
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith('UPDATE contact_import_batches SET status=\'completed\'')) {
-      this.batch.status = 'completed'; this.batch.contactListId = values[2]; this.batch.stagedRows = values[3]; this.batch.summary = values[4]; this.batch.completedAt = new Date();
+      this.batch.status = 'completed'; this.batch.contactListId = values[2]; this.batch.stagedRows = JSON.parse(values[3]); this.batch.summary = JSON.parse(values[4]); this.batch.completedAt = new Date();
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith('UPDATE contact_import_batches SET status=\'cancelled\'')) {
@@ -135,6 +135,18 @@ test('persists a preview batch without creating contacts and preserves unmapped 
   assert.deepEqual(db.batch.stagedRows[0].customFields, { City: 'Kampala' });
 });
 
+test('reports missing import storage with a safe service-unavailable error', async () => {
+  const missingTable = Object.assign(new Error('relation contact_import_batches does not exist; parameter contents omitted'), { code: '42P01' });
+  const db = { query: async () => ({ rows: [] }), transaction: async () => { throw missingTable; } };
+  const { imports } = services(db);
+  await assert.rejects(imports.preview(ownerA, 'x.csv', Buffer.from('email\na@example.com')), (error) => {
+    assert.ok(error instanceof ServiceUnavailableException);
+    assert.equal(error.getStatus(), 503);
+    assert.ok(!JSON.stringify(error.getResponse()).includes('parameter contents'));
+    return true;
+  });
+});
+
 test('marks invalid records and detects duplicates inside a file', async () => {
   const db = new ImportDatabase();
   const { imports } = services(db);
@@ -204,7 +216,7 @@ test('rolls back contacts and batch completion if the import transaction fails',
   const db = new FailingImportDatabase();
   const { imports } = services(db);
   const preview = await imports.preview(ownerA, 'x.csv', Buffer.from('email\na@example.com'));
-  await assert.rejects(imports.confirm(ownerA, preview.id, {}), /simulated consent write failure/);
+  await assert.rejects(imports.confirm(ownerA, preview.id, {}), /CSV import confirmation could not be completed/);
   assert.equal(db.contacts.length, 0);
   assert.equal(db.batch.status, 'review');
   assert.equal(db.rollbacks, 1);

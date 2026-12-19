@@ -28,6 +28,10 @@ export class ContactsService {
   }
 
   async createInTransaction(client: PoolClient, ownerUserId: string, dto: CreateContactDto) {
+    if (dto.listId) {
+      const ownedList = await client.query('SELECT 1 FROM contact_lists WHERE id=$1 AND owner_user_id=$2 FOR UPDATE', [dto.listId, ownerUserId]);
+      if (!ownedList.rowCount) throw new NotFoundException('Contact list not found.');
+    }
     const input = normalizeContactInput(dto);
     assertHasContactMethod(input.phone, input.email);
     const result = await client.query<ContactRow>(
@@ -42,6 +46,9 @@ export class ContactsService {
        SELECT $1, channel, 'unknown' FROM unnest(ARRAY['sms','whatsapp','email']::text[]) AS channel`,
       [result.rows[0].id],
     );
+    if (dto.listId) {
+      await client.query('INSERT INTO contact_list_memberships (owner_user_id, list_id, contact_id) VALUES ($1,$2,$3)', [ownerUserId, dto.listId, result.rows[0].id]);
+    }
     return result.rows[0];
   }
 
@@ -88,10 +95,25 @@ export class ContactsService {
     return Number(result.rows[0]?.imported ?? 0);
   }
 
+  async stats(ownerUserId: string) {
+    const result = await this.database.query<{ total: string; active: string; archived: string; withPhone: string; withEmail: string }>(
+      `SELECT count(*) AS total,
+         count(*) FILTER (WHERE archived_at IS NULL) AS active,
+         count(*) FILTER (WHERE archived_at IS NOT NULL) AS archived,
+         count(*) FILTER (WHERE phone IS NOT NULL) AS "withPhone",
+         count(*) FILTER (WHERE email IS NOT NULL) AS "withEmail"
+       FROM contacts WHERE owner_user_id=$1`, [ownerUserId],
+    );
+    const row = result.rows[0] ?? { total: '0', active: '0', archived: '0', withPhone: '0', withEmail: '0' };
+    return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, Number(value)]));
+  }
+
   async list(ownerUserId: string, query: ListContactsQueryDto) {
     const values: unknown[] = [ownerUserId];
     const where = ['owner_user_id = $1'];
-    if (!query.includeArchived) where.push('archived_at IS NULL');
+    const status = query.status ?? (query.includeArchived ? 'all' : 'active');
+    if (status === 'active') where.push('archived_at IS NULL');
+    if (status === 'archived') where.push('archived_at IS NOT NULL');
     if (query.q?.trim()) {
       values.push(`%${query.q.trim()}%`);
       const searchParam = `$${values.length}`;
@@ -99,12 +121,30 @@ export class ContactsService {
         OR phone ILIKE ${searchParam} OR email ILIKE ${searchParam}
         OR concat_ws(' ', first_name, last_name) ILIKE ${searchParam})`);
     }
+    if (query.listId) {
+      values.push(query.listId);
+      where.push(`EXISTS (SELECT 1 FROM contact_list_memberships m WHERE m.owner_user_id=$1 AND m.contact_id=contacts.id AND m.list_id=$${values.length})`);
+    }
+    if (query.excludeListId) {
+      values.push(query.excludeListId);
+      where.push(`NOT EXISTS (SELECT 1 FROM contact_list_memberships m WHERE m.owner_user_id=$1 AND m.contact_id=contacts.id AND m.list_id=$${values.length})`);
+    }
+    if (query.method === 'phone') where.push('phone IS NOT NULL');
+    if (query.method === 'email') where.push('email IS NOT NULL');
+    if (query.method === 'both') where.push('phone IS NOT NULL AND email IS NOT NULL');
+    if (query.method === 'either') where.push('(phone IS NOT NULL OR email IS NOT NULL)');
+    if (query.method === 'none') where.push('phone IS NULL AND email IS NULL');
     const predicate = where.join(' AND ');
     const count = await this.database.query<{ total: string }>(`SELECT count(*) AS total FROM contacts WHERE ${predicate}`, values);
     const total = Number(count.rows[0]?.total ?? 0);
     values.push(query.limit, (query.page - 1) * query.limit);
     const rows = await this.database.query<ContactRow>(
-      `SELECT ${contactColumns} FROM contacts WHERE ${predicate}
+      `SELECT ${contactColumns},
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id', l.id, 'name', l.name) ORDER BY l.name)
+           FROM contact_list_memberships m JOIN contact_lists l ON l.id=m.list_id AND l.owner_user_id=m.owner_user_id
+           WHERE m.owner_user_id=contacts.owner_user_id AND m.contact_id=contacts.id), '[]'::jsonb) AS lists,
+         COALESCE((SELECT jsonb_object_agg(c.channel, c.state) FROM contact_channel_consents c WHERE c.contact_id=contacts.id), '{}'::jsonb) AS consents
+       FROM contacts WHERE ${predicate}
        ORDER BY created_at DESC, id DESC LIMIT $${values.length - 1} OFFSET $${values.length}`,
       values,
     );
@@ -117,6 +157,30 @@ export class ContactsService {
     );
     if (!result.rows[0]) throw new NotFoundException('Contact not found.');
     return result.rows[0];
+  }
+
+  async details(ownerUserId: string, id: string) {
+    const contact = await this.get(ownerUserId, id);
+    const [lists, consents, history] = await Promise.all([
+      this.database.query<{ id: string; name: string }>(
+        `SELECT l.id, l.name FROM contact_list_memberships m JOIN contact_lists l
+          ON l.id=m.list_id AND l.owner_user_id=m.owner_user_id
+         WHERE m.owner_user_id=$1 AND m.contact_id=$2 ORDER BY l.name`, [ownerUserId, id],
+      ),
+      this.consent(ownerUserId, id),
+      this.consentHistory(ownerUserId, id),
+    ]);
+    return { contact, lists: lists.rows, consents, consentHistory: history };
+  }
+
+  async consentHistory(ownerUserId: string, contactId: string) {
+    await this.get(ownerUserId, contactId);
+    const result = await this.database.query<{ id: string; channel: string; eventType: string; source: string; evidence: Record<string, unknown>; occurredAt: Date }>(
+      `SELECT e.id, e.channel, e.event_type AS "eventType", e.source, e.evidence, e.occurred_at AS "occurredAt"
+       FROM contact_consent_events e JOIN contacts c ON c.id=e.contact_id
+       WHERE e.contact_id=$1 AND c.owner_user_id=$2 ORDER BY e.occurred_at DESC, e.id DESC LIMIT 100`, [contactId, ownerUserId],
+    );
+    return result.rows;
   }
 
   async update(ownerUserId: string, id: string, dto: UpdateContactDto) {
@@ -157,6 +221,22 @@ export class ContactsService {
     );
     if (!result.rows[0]) throw new NotFoundException('Archived contact not found.');
     return result.rows[0];
+  }
+
+  async archiveMany(ownerUserId: string, ids: string[]) {
+    const result = await this.database.query(
+      `UPDATE contacts SET archived_at=now(), updated_at=now()
+       WHERE owner_user_id=$1 AND id=ANY($2::uuid[]) AND archived_at IS NULL RETURNING id`, [ownerUserId, ids],
+    );
+    return { changed: result.rowCount ?? 0 };
+  }
+
+  async restoreMany(ownerUserId: string, ids: string[]) {
+    const result = await this.database.query(
+      `UPDATE contacts SET archived_at=NULL, updated_at=now()
+       WHERE owner_user_id=$1 AND id=ANY($2::uuid[]) AND archived_at IS NOT NULL RETURNING id`, [ownerUserId, ids],
+    );
+    return { changed: result.rowCount ?? 0 };
   }
 
   async consent(ownerUserId: string, contactId: string) {

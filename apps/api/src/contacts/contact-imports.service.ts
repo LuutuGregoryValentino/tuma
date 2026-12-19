@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, PayloadTooLargeException, ServiceUnavailableException } from '@nestjs/common';
 import { isEmail } from 'class-validator';
 import type { PoolClient } from 'pg';
 import type { QueryResultRow } from 'pg';
@@ -110,6 +110,8 @@ export function buildImportReportCsv(summary: { results?: ImportRow[] }) {
 
 @Injectable()
 export class ContactImportsService {
+  private readonly logger = new Logger(ContactImportsService.name);
+
   constructor(private readonly database: DatabaseService, private readonly contacts: ContactsService) {}
 
   async preview(ownerUserId: string, originalFilename: string, buffer: Buffer) {
@@ -117,7 +119,7 @@ export class ContactImportsService {
     const parsed = await parseContactCsv(buffer);
     const mappings = suggestContactMappings(parsed.headers);
     const rows = await this.validateRows(ownerUserId, parsed.headers, parsed.rows, mappings, []);
-    return this.database.transaction(async (client) => {
+    return this.withSafeStorageErrors('preview', () => this.database.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 9481))', [ownerUserId]);
       const batches = await client.query<{ count: string }>(
         `SELECT count(*) AS count FROM contact_import_batches
@@ -131,10 +133,10 @@ export class ContactImportsService {
       const result = await client.query<BatchRow>(
         `INSERT INTO contact_import_batches (owner_user_id, original_filename, row_count, headers, mappings, staged_rows, summary)
          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING ${batchColumns}`,
-        [ownerUserId, filename, rows.length, parsed.headers, mappings, rows, countSummary(rows)],
+        [ownerUserId, filename, rows.length, JSON.stringify(parsed.headers), JSON.stringify(mappings), JSON.stringify(rows), JSON.stringify(countSummary(rows))],
       );
       return this.previewResponse(result.rows[0], 1, 50, 'all');
-    });
+    }));
   }
 
   async get(ownerUserId: string, id: string) {
@@ -153,7 +155,7 @@ export class ContactImportsService {
   }
 
   async review(ownerUserId: string, id: string, dto: ReviewContactImportDto) {
-    return this.database.transaction(async (client) => {
+    return this.withSafeStorageErrors('review', () => this.database.transaction(async (client) => {
       const batch = await this.lockBatch(client, ownerUserId, id);
       if (batch.status !== 'review') throw new ConflictException('This import is no longer available for review.');
       const mappings = validateMapping(dto.mappings ?? batch.mappings, batch.headers);
@@ -165,16 +167,16 @@ export class ContactImportsService {
       const summary = countSummary(rows);
       await client.query(
         `UPDATE contact_import_batches SET mappings=$3, staged_rows=$4, summary=$5
-         WHERE id=$1 AND owner_user_id=$2 AND status='review'`, [id, ownerUserId, mappings, rows, summary],
+         WHERE id=$1 AND owner_user_id=$2 AND status='review'`, [id, ownerUserId, JSON.stringify(mappings), JSON.stringify(rows), JSON.stringify(summary)],
       );
       const refreshed = { ...batch, mappings, stagedRows: rows, summary };
       return this.previewResponse(refreshed, 1, 50, 'all');
-    });
+    }));
   }
 
   async confirm(ownerUserId: string, id: string, dto: ConfirmContactImportDto) {
     if (dto.listId && dto.createListName) throw new BadRequestException('Choose an existing list or create a new list, not both.');
-    return this.database.transaction(async (client) => {
+    return this.withSafeStorageErrors('confirmation', () => this.database.transaction(async (client) => {
       const batch = await this.lockBatch(client, ownerUserId, id);
       if (batch.status === 'completed') return batch.summary;
       if (batch.status !== 'review') throw new ConflictException('This import was cancelled and cannot be completed.');
@@ -223,10 +225,10 @@ export class ContactImportsService {
       await client.query(
         `UPDATE contact_import_batches SET status='completed', contact_list_id=$3,
            staged_rows=$4, summary=$5, completed_at=now()
-         WHERE id=$1 AND owner_user_id=$2 AND status='review'`, [id, ownerUserId, contactListId, [], summary],
+         WHERE id=$1 AND owner_user_id=$2 AND status='review'`, [id, ownerUserId, contactListId, JSON.stringify([]), JSON.stringify(summary)],
       );
       return summary;
-    });
+    }));
   }
 
   async cancel(ownerUserId: string, id: string) {
@@ -395,5 +397,22 @@ export class ContactImportsService {
 
   private pgCode(error: unknown) {
     return typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : undefined;
+  }
+
+  private async withSafeStorageErrors<T>(operation: string, work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      const code = this.pgCode(error);
+      this.logger.error(`CSV import ${operation} failed (SQLSTATE ${code ?? 'unknown'}).`);
+      if (code === '42P01') {
+        throw new ServiceUnavailableException('CSV import storage is not initialized. Please contact support.');
+      }
+      if (code?.startsWith('08')) {
+        throw new ServiceUnavailableException('CSV import storage is temporarily unavailable. Please retry shortly.');
+      }
+      throw new InternalServerErrorException(`The CSV import ${operation} could not be completed. Please retry.`);
+    }
   }
 }

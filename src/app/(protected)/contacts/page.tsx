@@ -1,5 +1,5 @@
-import { ContactsWorkspace } from '@/components/contacts-workspace';
+import { ContactsManagement } from '@/components/contacts-management';
 
 export default function ContactsPage() {
-  return <ContactsWorkspace />;
+  return <ContactsManagement />;
 }

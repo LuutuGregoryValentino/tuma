@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query
 import { AuthenticationGuard } from '../auth/authentication.guard';
 import { CurrentUser } from '../auth/auth.controller';
 import type { AuthenticatedRequest } from '../auth/authenticated-user';
-import { CreateContactDto, ListContactsQueryDto, RecordConsentEventDto, UpdateContactDto } from './contact.dto';
+import { BulkContactsDto, CreateContactDto, ListContactsQueryDto, RecordConsentEventDto, UpdateContactDto } from './contact.dto';
 import { ContactsService } from './contacts.service';
 
 @Controller('contacts')
@@ -18,6 +18,31 @@ export class ContactsController {
   @Get()
   list(@CurrentUser() user: AuthenticatedRequest['user'], @Query() query: ListContactsQueryDto) {
     return this.contacts.list(user.id, query);
+  }
+
+  @Get('stats')
+  stats(@CurrentUser() user: AuthenticatedRequest['user']) {
+    return this.contacts.stats(user.id);
+  }
+
+  @Post('bulk/archive')
+  archiveMany(@CurrentUser() user: AuthenticatedRequest['user'], @Body() body: BulkContactsDto) {
+    return this.contacts.archiveMany(user.id, body.ids);
+  }
+
+  @Post('bulk/restore')
+  restoreMany(@CurrentUser() user: AuthenticatedRequest['user'], @Body() body: BulkContactsDto) {
+    return this.contacts.restoreMany(user.id, body.ids);
+  }
+
+  @Get(':id/details')
+  details(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string) {
+    return this.contacts.details(user.id, id);
+  }
+
+  @Get(':id/consent-history')
+  consentHistory(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string) {
+    return this.contacts.consentHistory(user.id, id);
   }
 
   @Get(':id/consent')

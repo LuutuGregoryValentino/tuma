@@ -34,22 +34,32 @@ async function readBoundedBody(request: Request, maxBytes: number) {
 }
 
 export async function forwardContactsApi(request: Request, path: string[] = []) {
-  const user = await getCurrentAppUser();
+  let user: Awaited<ReturnType<typeof getCurrentAppUser>>;
+  try {
+    user = await getCurrentAppUser();
+  } catch {
+    return NextResponse.json({ message: 'Your session could not be verified. Please refresh and try again.' }, { status: 503 });
+  }
   if (!user) return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
 
   const maxBody = path.join('/') === 'imports/preview' ? MAX_MULTIPART_BODY : MAX_JSON_BODY;
   const method = request.method.toUpperCase();
-  const body = method === 'GET' || method === 'HEAD' ? undefined : await readBoundedBody(request, maxBody);
+  let body: Uint8Array | null | undefined;
+  try {
+    body = method === 'GET' || method === 'HEAD' ? undefined : await readBoundedBody(request, maxBody);
+  } catch {
+    return NextResponse.json({ message: 'The request body could not be read. Please retry the request.' }, { status: 400 });
+  }
   if (body === null) return NextResponse.json({ message: 'Request body is too large.' }, { status: 413 });
 
-  const isListRoute = path[0] === 'contact-lists';
-  const routeRoot = isListRoute ? '/api/v1/contact-lists' : '/api/v1/contacts';
-  const routePath = isListRoute ? path.slice(1) : path;
-  const suffix = routePath.length ? `/${routePath.map(encodeURIComponent).join('/')}` : '';
-  const target = new URL(`${routeRoot}${suffix}`, getInternalApiUrl());
-  target.search = new URL(request.url).search;
   try {
     const assertion = await createApiAssertion(user.authUserId);
+    const isListRoute = path[0] === 'contact-lists';
+    const routeRoot = isListRoute ? '/api/v1/contact-lists' : '/api/v1/contacts';
+    const routePath = isListRoute ? path.slice(1) : path;
+    const suffix = routePath.length ? `/${routePath.map(encodeURIComponent).join('/')}` : '';
+    const target = new URL(`${routeRoot}${suffix}`, getInternalApiUrl());
+    target.search = new URL(request.url).search;
     const apiResponse = await fetch(target, {
       method,
       headers: {

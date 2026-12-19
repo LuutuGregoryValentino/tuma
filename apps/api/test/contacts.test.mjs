@@ -93,6 +93,74 @@ test('paginates and searches contacts while excluding archived by default', asyn
   assert.equal(statements[1].values.at(-1), 10);
 });
 
+test('filters contacts by archive status, list membership, and contact method on the server', async () => {
+  const statements = [];
+  const service = new ContactsService(database({ query: async (sql, values) => {
+    statements.push({ sql, values });
+    return sql.includes('count(*)') ? { rows: [{ total: '3' }] } : { rows: [row] };
+  } }));
+  const result = await service.list(ownerA, { q: '0772', page: 1, limit: 25, includeArchived: false, status: 'archived', listId, method: 'phone' });
+  assert.equal(result.pagination.total, 3);
+  assert.ok(statements[0].sql.includes('archived_at IS NOT NULL'));
+  assert.ok(statements[0].sql.includes('contact_list_memberships'));
+  assert.ok(statements[0].sql.includes('phone IS NOT NULL'));
+  assert.equal(statements[0].values[0], ownerA);
+  assert.equal(statements[0].values[2], listId);
+});
+
+test('returns owner-scoped overview statistics from PostgreSQL aggregates', async () => {
+  let call;
+  const service = new ContactsService(database({ query: async (sql, values) => {
+    call = { sql, values };
+    return { rows: [{ total: '12', active: '9', archived: '3', withPhone: '8', withEmail: '7' }] };
+  } }));
+  assert.deepEqual(await service.stats(ownerA), { total: 12, active: 9, archived: 3, withPhone: 8, withEmail: 7 });
+  assert.equal(call.values[0], ownerA);
+  assert.ok(call.sql.includes('FILTER (WHERE archived_at IS NULL)'));
+});
+
+test('contact details include lists, current consent and consent-event history', async () => {
+  const service = new ContactsService(database({ query: async (sql) => {
+    if (sql.includes('FROM contacts WHERE id')) return { rows: [row], rowCount: 1 };
+    if (sql.includes('FROM contact_list_memberships')) return { rows: [{ id: listId, name: 'VIP' }], rowCount: 1 };
+    if (sql.includes('FROM contact_consent_events')) return { rows: [{ id: 'event-1', channel: 'sms', eventType: 'granted', source: 'manual', evidence: {}, occurredAt: new Date() }], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  } }));
+  const details = await service.details(ownerA, contactId);
+  assert.deepEqual(details.lists, [{ id: listId, name: 'VIP' }]);
+  assert.equal(details.consents.length, 3);
+  assert.equal(details.consents[0].state, 'unknown');
+  assert.equal(details.consentHistory[0].eventType, 'granted');
+});
+
+test('bulk archive and restore only update contacts owned by the authenticated user', async () => {
+  const statements = [];
+  const service = new ContactsService(database({ query: async (sql, values) => {
+    statements.push({ sql, values });
+    return { rows: [{ id: contactId }], rowCount: 1 };
+  } }));
+  assert.deepEqual(await service.archiveMany(ownerA, [contactId]), { changed: 1 });
+  assert.deepEqual(await service.restoreMany(ownerA, [contactId]), { changed: 1 });
+  assert.ok(statements.every(({ sql, values }) => sql.includes('owner_user_id=$1') && values[0] === ownerA));
+  assert.ok(statements[0].sql.includes('archived_at IS NULL'));
+  assert.ok(statements[1].sql.includes('archived_at IS NOT NULL'));
+});
+
+test('creates a contact and list membership atomically after checking list ownership', async () => {
+  const calls = [];
+  const service = new ContactsService(database({
+    transaction: async (work) => work({ query: async (sql, values) => {
+      calls.push({ sql, values });
+      if (sql.includes('SELECT 1 FROM contact_lists')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      return { rows: sql.includes('INSERT INTO contacts') ? [row] : [], rowCount: 1 };
+    } }),
+    query: async (sql) => sql.includes('SELECT id, first_name') ? { rows: [] } : { rows: [] },
+  }));
+  await service.create(ownerA, { phone: '0772 123456', listId });
+  assert.ok(calls.some(({ sql, values }) => sql.includes('SELECT 1 FROM contact_lists') && values[0] === listId && values[1] === ownerA));
+  assert.ok(calls.some(({ sql, values }) => sql.includes('INSERT INTO contact_list_memberships') && values[1] === listId));
+});
+
 test('contact list operations scope by owner and reject duplicate membership', async () => {
   const calls = [];
   const duplicate = Object.assign(new Error('duplicate'), { code: '23505' });
@@ -132,6 +200,24 @@ test('updates and deletes owned lists, manages membership, and deleting a list d
   const deleteList = calls.find(({ sql }) => sql.startsWith('DELETE FROM contact_lists'));
   assert.ok(deleteList);
   assert.ok(!deleteList.sql.includes('DELETE FROM contacts'));
+});
+
+test('list members are searchable and paginated with owner-scoped member counts', async () => {
+  const calls = [];
+  const service = new ContactListsService(database({ query: async (sql, values) => {
+    calls.push({ sql, values });
+    if (sql.includes('SELECT count(*) AS total FROM contact_list_memberships')) return { rows: [{ total: '31' }] };
+    if (sql.includes('FROM contact_list_memberships m JOIN contacts p')) return { rows: [{ id: contactId, firstName: 'Amina' }] };
+    return { rows: [{ id: listId, name: 'VIP', memberCount: 34, activeMemberCount: 31 }] };
+  } }));
+  const result = await service.get(ownerA, listId, { page: 2, limit: 10, q: 'Amina' });
+  assert.equal(result.pagination.pageCount, 4);
+  assert.equal(result.contacts[0].firstName, 'Amina');
+  const memberQuery = calls.at(-1);
+  assert.ok(memberQuery.sql.includes('ILIKE $3'));
+  assert.equal(memberQuery.values.at(-2), 10);
+  assert.equal(memberQuery.values.at(-1), 10);
+  assert.equal(memberQuery.values[0], ownerA);
 });
 
 test('rejects cross-owner membership before insertion', async () => {
