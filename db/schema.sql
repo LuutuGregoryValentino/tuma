@@ -139,3 +139,54 @@ CREATE INDEX IF NOT EXISTS contact_import_batches_owner_created_idx
   ON contact_import_batches(owner_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS contact_import_batches_owner_status_idx
   ON contact_import_batches(owner_user_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS campaigns (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 100),
+  description TEXT,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft')),
+  channels TEXT[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (channels <@ ARRAY['sms','whatsapp','email']::text[]),
+  audience_config JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(audience_config) = 'object'),
+  audience_evaluated_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT campaigns_id_owner_unique UNIQUE (id, owner_user_id)
+);
+
+CREATE INDEX IF NOT EXISTS campaigns_owner_updated_idx ON campaigns(owner_user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS campaign_messages (
+  campaign_id UUID NOT NULL,
+  owner_user_id UUID NOT NULL,
+  channel TEXT NOT NULL CHECK (channel IN ('sms','whatsapp','email')),
+  subject TEXT,
+  content TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (campaign_id, channel),
+  CONSTRAINT campaign_messages_campaign_owner_fk
+    FOREIGN KEY (campaign_id, owner_user_id) REFERENCES campaigns(id, owner_user_id) ON DELETE CASCADE,
+  CONSTRAINT campaign_messages_email_subject_check CHECK (channel = 'email' OR subject IS NULL)
+);
+
+CREATE TABLE IF NOT EXISTS campaign_recipients (
+  campaign_id UUID NOT NULL,
+  owner_user_id UUID NOT NULL,
+  contact_id UUID NOT NULL,
+  eligible_channels TEXT[] NOT NULL DEFAULT ARRAY[]::text[],
+  assigned_channels TEXT[] NOT NULL DEFAULT ARRAY[]::text[],
+  channel_reasons JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(channel_reasons) = 'object'),
+  evaluated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (campaign_id, contact_id),
+  CONSTRAINT campaign_recipients_campaign_owner_fk
+    FOREIGN KEY (campaign_id, owner_user_id) REFERENCES campaigns(id, owner_user_id) ON DELETE CASCADE,
+  CONSTRAINT campaign_recipients_contact_owner_fk
+    FOREIGN KEY (contact_id, owner_user_id) REFERENCES contacts(id, owner_user_id) ON DELETE CASCADE,
+  CONSTRAINT campaign_recipients_eligible_channels_check
+    CHECK (eligible_channels <@ ARRAY['sms','whatsapp','email']::text[]),
+  CONSTRAINT campaign_recipients_assigned_eligible_check
+    CHECK (assigned_channels <@ eligible_channels)
+);
+
+CREATE INDEX IF NOT EXISTS campaign_recipients_owner_contact_idx
+  ON campaign_recipients(owner_user_id, contact_id);

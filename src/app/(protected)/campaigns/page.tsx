@@ -1,2 +1,5 @@
-import { PlaceholderPage } from '@/components/placeholder-page';
-export default function CampaignsPage() { return <PlaceholderPage title="Campaigns" description="Plan and review customer communications from one workspace." />; }
+import { CampaignsWorkspace } from '@/components/campaigns-workspace';
+
+export default function CampaignsPage() {
+  return <CampaignsWorkspace />;
+}

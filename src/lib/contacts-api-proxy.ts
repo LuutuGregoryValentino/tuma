@@ -54,9 +54,10 @@ export async function forwardContactsApi(request: Request, path: string[] = []) 
 
   try {
     const assertion = await createApiAssertion(user.authUserId);
+    const isCampaignRoute = path[0] === 'campaigns';
     const isListRoute = path[0] === 'contact-lists';
-    const routeRoot = isListRoute ? '/api/v1/contact-lists' : '/api/v1/contacts';
-    const routePath = isListRoute ? path.slice(1) : path;
+    const routeRoot = isCampaignRoute ? '/api/v1/campaigns' : isListRoute ? '/api/v1/contact-lists' : '/api/v1/contacts';
+    const routePath = isCampaignRoute || isListRoute ? path.slice(1) : path;
     const suffix = routePath.length ? `/${routePath.map(encodeURIComponent).join('/')}` : '';
     const target = new URL(`${routeRoot}${suffix}`, getInternalApiUrl());
     target.search = new URL(request.url).search;
@@ -77,6 +78,6 @@ export async function forwardContactsApi(request: Request, path: string[] = []) 
     }
     return new Response(apiResponse.body, { status: apiResponse.status, headers });
   } catch {
-    return NextResponse.json({ message: 'The Contacts service is temporarily unavailable.' }, { status: 502 });
+    return NextResponse.json({ message: path[0] === 'campaigns' ? 'The Campaigns service is temporarily unavailable.' : 'The Contacts service is temporarily unavailable.' }, { status: 502 });
   }
 }
