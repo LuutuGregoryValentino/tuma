@@ -1,0 +1,166 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import { DatabaseService } from '../database/database.service';
+import type { CreateContactDto, ListContactsQueryDto, RecordConsentEventDto, UpdateContactDto } from './contact.dto';
+import { assertHasContactMethod, normalizeContactInput } from './contact-normalization';
+
+type ContactRow = {
+  id: string; ownerUserId: string; firstName: string | null; lastName: string | null;
+  phone: string | null; normalizedPhone: string | null; email: string | null;
+  normalizedEmail: string | null; customFields: Record<string, unknown>;
+  createdAt: Date; updatedAt: Date; archivedAt: Date | null;
+};
+
+const contactColumns = `id, owner_user_id AS "ownerUserId", first_name AS "firstName",
+  last_name AS "lastName", phone, normalized_phone AS "normalizedPhone", email,
+  normalized_email AS "normalizedEmail", custom_fields AS "customFields",
+  created_at AS "createdAt", updated_at AS "updatedAt", archived_at AS "archivedAt"`;
+
+@Injectable()
+export class ContactsService {
+  constructor(private readonly database: DatabaseService) {}
+
+  async create(ownerUserId: string, dto: CreateContactDto) {
+    const input = normalizeContactInput(dto);
+    assertHasContactMethod(input.phone, input.email);
+    const contact = await this.database.transaction(async (client) => {
+      const result = await client.query<ContactRow>(
+        `INSERT INTO contacts (owner_user_id, first_name, last_name, phone, normalized_phone,
+           email, normalized_email, custom_fields)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${contactColumns}`,
+        [ownerUserId, input.firstName, input.lastName, input.phone, input.normalizedPhone,
+          input.email, input.normalizedEmail, input.customFields ?? {}],
+      );
+      await client.query(
+        `INSERT INTO contact_channel_consents (contact_id, channel, state)
+         SELECT $1, channel, 'unknown' FROM unnest(ARRAY['sms','whatsapp','email']::text[]) AS channel`,
+        [result.rows[0].id],
+      );
+      return result.rows[0];
+    });
+    return { contact, possibleDuplicates: await this.findDuplicates(ownerUserId, input.normalizedPhone, input.normalizedEmail, contact.id) };
+  }
+
+  async list(ownerUserId: string, query: ListContactsQueryDto) {
+    const values: unknown[] = [ownerUserId];
+    const where = ['owner_user_id = $1'];
+    if (!query.includeArchived) where.push('archived_at IS NULL');
+    if (query.q?.trim()) {
+      values.push(`%${query.q.trim()}%`);
+      const searchParam = `$${values.length}`;
+      where.push(`(first_name ILIKE ${searchParam} OR last_name ILIKE ${searchParam}
+        OR phone ILIKE ${searchParam} OR email ILIKE ${searchParam}
+        OR concat_ws(' ', first_name, last_name) ILIKE ${searchParam})`);
+    }
+    const predicate = where.join(' AND ');
+    const count = await this.database.query<{ total: string }>(`SELECT count(*) AS total FROM contacts WHERE ${predicate}`, values);
+    const total = Number(count.rows[0]?.total ?? 0);
+    values.push(query.limit, (query.page - 1) * query.limit);
+    const rows = await this.database.query<ContactRow>(
+      `SELECT ${contactColumns} FROM contacts WHERE ${predicate}
+       ORDER BY created_at DESC, id DESC LIMIT $${values.length - 1} OFFSET $${values.length}`,
+      values,
+    );
+    return { data: rows.rows, pagination: { page: query.page, limit: query.limit, total, pageCount: Math.ceil(total / query.limit) } };
+  }
+
+  async get(ownerUserId: string, id: string) {
+    const result = await this.database.query<ContactRow>(
+      `SELECT ${contactColumns} FROM contacts WHERE id = $1 AND owner_user_id = $2`, [id, ownerUserId],
+    );
+    if (!result.rows[0]) throw new NotFoundException('Contact not found.');
+    return result.rows[0];
+  }
+
+  async update(ownerUserId: string, id: string, dto: UpdateContactDto) {
+    const existing = await this.get(ownerUserId, id);
+    const input = normalizeContactInput({
+      firstName: Object.prototype.hasOwnProperty.call(dto, 'firstName') ? dto.firstName ?? undefined : existing.firstName ?? undefined,
+      lastName: Object.prototype.hasOwnProperty.call(dto, 'lastName') ? dto.lastName ?? undefined : existing.lastName ?? undefined,
+      phone: Object.prototype.hasOwnProperty.call(dto, 'phone') ? dto.phone : existing.phone ?? undefined,
+      email: Object.prototype.hasOwnProperty.call(dto, 'email') ? dto.email : existing.email ?? undefined,
+      customFields: Object.prototype.hasOwnProperty.call(dto, 'customFields') ? dto.customFields : existing.customFields,
+    });
+    assertHasContactMethod(input.phone, input.email);
+    const result = await this.database.query<ContactRow>(
+      `UPDATE contacts SET first_name=$3, last_name=$4, phone=$5, normalized_phone=$6,
+         email=$7, normalized_email=$8, custom_fields=$9, updated_at=now()
+       WHERE id=$1 AND owner_user_id=$2 RETURNING ${contactColumns}`,
+      [id, ownerUserId, input.firstName, input.lastName, input.phone, input.normalizedPhone,
+        input.email, input.normalizedEmail, input.customFields ?? {}],
+    );
+    return { contact: result.rows[0], possibleDuplicates: await this.findDuplicates(ownerUserId, input.normalizedPhone, input.normalizedEmail, id) };
+  }
+
+  async archive(ownerUserId: string, id: string) {
+    const result = await this.database.query<ContactRow>(
+      `UPDATE contacts SET archived_at=now(), updated_at=now()
+       WHERE id=$1 AND owner_user_id=$2 AND archived_at IS NULL RETURNING ${contactColumns}`,
+      [id, ownerUserId],
+    );
+    if (!result.rows[0]) throw new NotFoundException('Contact not found.');
+    return result.rows[0];
+  }
+
+  async restore(ownerUserId: string, id: string) {
+    const result = await this.database.query<ContactRow>(
+      `UPDATE contacts SET archived_at=NULL, updated_at=now()
+       WHERE id=$1 AND owner_user_id=$2 AND archived_at IS NOT NULL RETURNING ${contactColumns}`,
+      [id, ownerUserId],
+    );
+    if (!result.rows[0]) throw new NotFoundException('Archived contact not found.');
+    return result.rows[0];
+  }
+
+  async consent(ownerUserId: string, contactId: string) {
+    await this.get(ownerUserId, contactId);
+    const result = await this.database.query<{ channel: string; state: string; source: string | null; updatedAt: Date }>(
+      `SELECT c.channel, c.state, c.source, c.updated_at AS "updatedAt"
+       FROM contact_channel_consents c JOIN contacts p ON p.id=c.contact_id
+       WHERE c.contact_id=$1 AND p.owner_user_id=$2 ORDER BY c.channel`, [contactId, ownerUserId],
+    );
+    const current = new Map(result.rows.map((row) => [row.channel, row]));
+    return ['sms', 'whatsapp', 'email'].map((channel) => current.get(channel) ?? { channel, state: 'unknown', source: null, updatedAt: null });
+  }
+
+  async recordConsent(ownerUserId: string, contactId: string, dto: RecordConsentEventDto) {
+    const state = dto.eventType === 'granted' ? 'opted_in' : 'opted_out';
+    await this.database.transaction(async (client) => {
+      await this.assertContactOwned(client, ownerUserId, contactId);
+      await client.query(
+        `INSERT INTO contact_consent_events (contact_id, channel, event_type, source, evidence)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [contactId, dto.channel, dto.eventType, dto.source, dto.evidence ?? {}],
+      );
+      await client.query(
+        `INSERT INTO contact_channel_consents (contact_id, channel, state, source, updated_at)
+         VALUES ($1,$2,$3,$4,now())
+         ON CONFLICT (contact_id, channel) DO UPDATE
+         SET state=EXCLUDED.state, source=EXCLUDED.source, updated_at=now()`,
+        [contactId, dto.channel, state, dto.source],
+      );
+    });
+    return this.consent(ownerUserId, contactId);
+  }
+
+  private async assertContactOwned(client: PoolClient, ownerUserId: string, contactId: string) {
+    const result = await client.query('SELECT 1 FROM contacts WHERE id=$1 AND owner_user_id=$2 FOR UPDATE', [contactId, ownerUserId]);
+    if (!result.rowCount) throw new NotFoundException('Contact not found.');
+  }
+
+  private async findDuplicates(ownerUserId: string, phone: string | null, email: string | null, exceptId: string) {
+    if (!phone && !email) return [];
+    const result = await this.database.query<{ id: string; firstName: string | null; lastName: string | null; phone: string | null; email: string | null; normalizedPhone: string | null; normalizedEmail: string | null }>(
+      `SELECT id, first_name AS "firstName", last_name AS "lastName", phone, email,
+         normalized_phone AS "normalizedPhone", normalized_email AS "normalizedEmail"
+       FROM contacts WHERE owner_user_id=$1 AND id<>$2
+         AND (($3::text IS NOT NULL AND normalized_phone=$3)
+           OR ($4::text IS NOT NULL AND normalized_email=$4))
+       ORDER BY created_at DESC LIMIT 20`, [ownerUserId, exceptId, phone, email],
+    );
+    return result.rows.map((row) => ({
+      id: row.id, firstName: row.firstName, lastName: row.lastName, phone: row.phone, email: row.email,
+      matchedOn: [row.normalizedPhone === phone && phone ? 'phone' : null, row.normalizedEmail === email && email ? 'email' : null].filter(Boolean),
+    }));
+  }
+}

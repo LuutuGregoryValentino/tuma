@@ -2,7 +2,7 @@ import { Controller, createParamDecorator, ExecutionContext, Get, UseGuards } fr
 import { AuthenticationGuard } from './authentication.guard';
 import { AuthenticatedRequest } from './authenticated-user';
 
-const CurrentUser = createParamDecorator((_data: unknown, context: ExecutionContext) =>
+export const CurrentUser = createParamDecorator((_data: unknown, context: ExecutionContext) =>
   context.switchToHttp().getRequest<AuthenticatedRequest>().user,
 );
 

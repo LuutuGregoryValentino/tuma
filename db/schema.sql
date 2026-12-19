@@ -36,3 +36,82 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX IF NOT EXISTS audit_logs_actor_created_idx ON audit_logs(actor_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS audit_logs_action_created_idx ON audit_logs(action, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS contacts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  first_name TEXT,
+  last_name TEXT,
+  phone TEXT,
+  normalized_phone TEXT,
+  email TEXT,
+  normalized_email TEXT,
+  custom_fields JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  archived_at TIMESTAMPTZ,
+  CONSTRAINT contacts_id_owner_unique UNIQUE (id, owner_user_id),
+  CONSTRAINT contacts_has_contact_method CHECK (
+    NULLIF(btrim(phone), '') IS NOT NULL OR NULLIF(btrim(email), '') IS NOT NULL
+  ),
+  CONSTRAINT contacts_custom_fields_object CHECK (jsonb_typeof(custom_fields) = 'object')
+);
+
+CREATE INDEX IF NOT EXISTS contacts_owner_created_idx ON contacts(owner_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS contacts_owner_normalized_phone_idx ON contacts(owner_user_id, normalized_phone) WHERE normalized_phone IS NOT NULL;
+CREATE INDEX IF NOT EXISTS contacts_owner_normalized_email_idx ON contacts(owner_user_id, normalized_email) WHERE normalized_email IS NOT NULL;
+CREATE INDEX IF NOT EXISTS contacts_owner_active_idx ON contacts(owner_user_id, id) WHERE archived_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS contact_lists (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL CHECK (length(btrim(name)) > 0),
+  description TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT contact_lists_id_owner_unique UNIQUE (id, owner_user_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS contact_lists_owner_name_unique
+  ON contact_lists(owner_user_id, lower(btrim(name)));
+CREATE INDEX IF NOT EXISTS contact_lists_owner_created_idx ON contact_lists(owner_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS contact_list_memberships (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_user_id UUID NOT NULL,
+  contact_id UUID NOT NULL,
+  list_id UUID NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT contact_list_memberships_contact_owner_fk
+    FOREIGN KEY (contact_id, owner_user_id) REFERENCES contacts(id, owner_user_id) ON DELETE CASCADE,
+  CONSTRAINT contact_list_memberships_list_owner_fk
+    FOREIGN KEY (list_id, owner_user_id) REFERENCES contact_lists(id, owner_user_id) ON DELETE CASCADE,
+  CONSTRAINT contact_list_memberships_unique UNIQUE (contact_id, list_id)
+);
+
+CREATE INDEX IF NOT EXISTS contact_list_memberships_list_created_idx
+  ON contact_list_memberships(owner_user_id, list_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS contact_list_memberships_contact_idx
+  ON contact_list_memberships(owner_user_id, contact_id);
+
+CREATE TABLE IF NOT EXISTS contact_channel_consents (
+  contact_id UUID NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  channel TEXT NOT NULL CHECK (channel IN ('sms', 'whatsapp', 'email')),
+  state TEXT NOT NULL DEFAULT 'unknown' CHECK (state IN ('unknown', 'opted_in', 'opted_out')),
+  source TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (contact_id, channel)
+);
+
+CREATE TABLE IF NOT EXISTS contact_consent_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  contact_id UUID NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  channel TEXT NOT NULL CHECK (channel IN ('sms', 'whatsapp', 'email')),
+  event_type TEXT NOT NULL CHECK (event_type IN ('granted', 'withdrawn')),
+  source TEXT NOT NULL CHECK (length(btrim(source)) > 0),
+  evidence JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(evidence) = 'object'),
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS contact_consent_events_contact_channel_idx
+  ON contact_consent_events(contact_id, channel, occurred_at DESC);
