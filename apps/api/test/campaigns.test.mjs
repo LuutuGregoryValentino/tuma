@@ -40,8 +40,8 @@ class CampaignDatabase {
       return { rows: this.contacts };
     }
     if (sql.startsWith('INSERT INTO campaigns')) {
-      const [ownerUserId, name, description, channels, audienceConfig] = values;
-      const row = { id: campaignId, ownerUserId, name, description, status: 'draft', channels, audienceConfig: JSON.parse(audienceConfig), audienceEvaluatedAt: new Date(), createdAt: new Date(), updatedAt: new Date() };
+      const [ownerUserId, name, description, compositionBrief, channels, audienceConfig] = values;
+      const row = { id: campaignId, ownerUserId, name, description, compositionBrief, status: 'draft', channels, audienceConfig: JSON.parse(audienceConfig), audienceEvaluatedAt: new Date(), createdAt: new Date(), updatedAt: new Date() };
       this.campaigns.push(row);
       return { rows: [{ id: row.id }], rowCount: 1 };
     }
@@ -52,7 +52,7 @@ class CampaignDatabase {
     if (sql.startsWith('UPDATE campaigns SET name=')) {
       const row = this.campaigns.find((item) => item.id === values[0] && item.ownerUserId === values[1]);
       if (!row) return { rows: [], rowCount: 0 };
-      Object.assign(row, { name: values[2], description: values[3], channels: values[4], audienceConfig: JSON.parse(values[5]), updatedAt: new Date() });
+      Object.assign(row, { name: values[2], description: values[3], compositionBrief: values[4], channels: values[5], audienceConfig: JSON.parse(values[6]), updatedAt: new Date() });
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith('DELETE FROM campaign_messages')) {
@@ -64,8 +64,8 @@ class CampaignDatabase {
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith('INSERT INTO campaign_messages')) {
-      const [campaign, owner, channel, subject, content] = values;
-      this.messages.push({ campaignId: campaign, ownerUserId: owner, channel, subject, content, updatedAt: new Date() });
+      const [campaign, owner, channel, subject, content, aiInstructions] = values;
+      this.messages.push({ campaignId: campaign, ownerUserId: owner, channel, subject, content, aiInstructions, updatedAt: new Date() });
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith('WITH rows AS')) {
@@ -97,8 +97,8 @@ class CampaignDatabase {
 }
 
 const draft = (overrides = {}) => ({
-  name: 'Spring update', description: 'A draft', channels: ['sms', 'email'],
-  messages: [{ channel: 'sms', content: 'Hello' }, { channel: 'email', subject: 'Update', content: 'News' }],
+  name: 'Spring update', description: 'A draft', compositionBrief: 'Spring hours begin 3 April.', channels: ['sms', 'email'],
+  messages: [{ channel: 'sms', content: 'Hello', aiInstructions: 'Keep it warm.' }, { channel: 'email', subject: 'Update', content: 'News', aiInstructions: '' }],
   audience: { mode: 'manual', distribution: 'even', contactIds: [contactOne, contactTwo], listIds: [], rules: [], assignments: {} },
   ...overrides,
 });
@@ -109,6 +109,8 @@ test('creates, persists, retrieves, updates and deletes an owner-scoped campaign
   const created = await service.create(ownerA, draft());
   assert.equal(created.status, 'draft');
   assert.equal(created.messages.length, 2);
+  assert.equal(created.compositionBrief, 'Spring hours begin 3 April.');
+  assert.equal(created.messages.find(({ channel }) => channel === 'sms').aiInstructions, 'Keep it warm.');
   assert.equal(created.recipients.length, 2);
   assert.ok(created.audienceSummary.plannedChannelAssignments <= created.audienceSummary.selectedContacts);
   assert.deepEqual((await service.get(ownerA, created.id)).messages.map(({ channel }) => channel).sort(), ['email', 'sms']);

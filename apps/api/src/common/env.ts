@@ -24,6 +24,8 @@ const schema = z.object({
   INTERNAL_ASSERTION_AUDIENCE: z.string().default('tuma-api'),
   PORT: z.coerce.number().int().positive().default(4000),
   CORS_ORIGIN: z.string().default('http://localhost:3000'),
+  GEMINI_API_KEY: z.preprocess((value) => typeof value === 'string' && value.trim() === '' ? undefined : value, z.string().min(1).optional()),
+  GEMINI_MODEL: z.string().regex(/^[a-zA-Z0-9.-]{1,80}$/).default('gemini-3.5-flash-lite'),
 });
 
 export function getApiEnv() {
@@ -34,5 +36,7 @@ export function getApiEnv() {
     INTERNAL_ASSERTION_AUDIENCE: process.env.INTERNAL_ASSERTION_AUDIENCE,
     PORT: process.env.API_PORT ?? process.env.PORT,
     CORS_ORIGIN: process.env.API_CORS_ORIGIN,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GEMINI_MODEL: process.env.GEMINI_MODEL,
   });
 }

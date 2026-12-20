@@ -8,15 +8,17 @@ type Distribution = 'even' | 'all_channels' | 'manual';
 type AudienceMode = 'manual' | 'lists' | 'rules';
 type Rule = { field: string; operator: 'equals' | 'contains' | 'exists' | 'missing'; value: string };
 type Audience = { mode: AudienceMode; distribution: Distribution; contactIds: string[]; listIds: string[]; rules: Rule[]; assignments: Record<string, Channel | null> };
-type Message = { channel: Channel; subject?: string | null; content: string };
+type Message = { channel: Channel; subject?: string | null; content: string; aiInstructions?: string };
+type EditableMessage = { subject: string; content: string; aiInstructions: string };
 type Recipient = { contactId: string; firstName: string | null; lastName: string | null; phone: string | null; email: string | null; eligibleChannels: Channel[]; assignedChannels: Channel[]; channelReasons: Record<string, string[]> };
 type Summary = { selectedContacts: number; eligiblePerChannel: Partial<Record<Channel, number>>; contactsMissingContactInformation: number; contactsWithoutRequiredConsent: number; contactsWithNoEligibleChannel: number; unassignedContacts: number; plannedChannelAssignments: number };
-type Draft = { id: string; name: string; description: string | null; status: 'draft'; channels: Channel[]; audienceConfig: Audience; audienceSummary: Summary; recipients: Recipient[]; messages: Message[]; createdAt: string; updatedAt: string; recipientCount?: number; assignedCount?: number };
+type Draft = { id: string; name: string; description: string | null; compositionBrief: string; status: 'draft'; channels: Channel[]; audienceConfig: Audience; audienceSummary: Summary; recipients: Recipient[]; messages: Message[]; createdAt: string; updatedAt: string; recipientCount?: number; assignedCount?: number };
 type Contact = { id: string; firstName: string | null; lastName: string | null; phone: string | null; email: string | null; consents?: Record<string, string> };
 type ContactList = { id: string; name: string; memberCount?: number };
 type Page<T> = { data: T[]; pagination: { page: number; limit: number; total: number; pageCount: number } };
 type ContactFields = { standardFields: Array<{ field: string; label: string }>; customFields: string[] };
-type Form = { id?: string; name: string; description: string; channels: Channel[]; messages: Record<Channel, { subject: string; content: string }>; audience: Audience; summary: Summary | null; recipients: Recipient[] };
+type Form = { id?: string; name: string; description: string; compositionBrief: string; channels: Channel[]; messages: Record<Channel, EditableMessage>; audience: Audience; summary: Summary | null; recipients: Recipient[] };
+type AiAction = 'generate' | 'enhance' | 'regenerate';
 
 const channels: Array<{ id: Channel; name: string; detail: string }> = [
   { id: 'sms', name: 'SMS', detail: 'Text message' },
@@ -24,7 +26,8 @@ const channels: Array<{ id: Channel; name: string; detail: string }> = [
   { id: 'email', name: 'Email', detail: 'Email with subject and body' },
 ];
 const blankAudience = (): Audience => ({ mode: 'manual', distribution: 'even', contactIds: [], listIds: [], rules: [], assignments: {} });
-const blankForm = (): Form => ({ name: '', description: '', channels: [], messages: { sms: { subject: '', content: '' }, whatsapp: { subject: '', content: '' }, email: { subject: '', content: '' } }, audience: blankAudience(), summary: null, recipients: [] });
+const blankMessage = (): EditableMessage => ({ subject: '', content: '', aiInstructions: '' });
+const blankForm = (): Form => ({ name: '', description: '', compositionBrief: '', channels: [], messages: { sms: blankMessage(), whatsapp: blankMessage(), email: blankMessage() }, audience: blankAudience(), summary: null, recipients: [] });
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, cache: 'no-store' });
@@ -66,6 +69,8 @@ export function CampaignsWorkspace() {
   const [contactPage, setContactPage] = useState(1);
   const [recipientPage, setRecipientPage] = useState(1);
   const [previewBusy, setPreviewBusy] = useState(false);
+  const [aiBusy, setAiBusy] = useState<string | null>(null);
+  const [aiProposals, setAiProposals] = useState<Partial<Record<Channel, EditableMessage>>>({});
 
   useEffect(() => {
     const controller = new AbortController();
@@ -111,6 +116,7 @@ export function CampaignsWorkspace() {
 
   async function openNew() {
     setError(''); setNotice(''); setForm(blankForm()); setStep(0); setContacts(null); setContactSearchInput(''); setContactSearch(''); setContactPage(1); setRecipientPage(1);
+    setAiProposals({});
     setEditorOpen(true);
     try { await loadSupportData(); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load campaign setup data.'); }
   }
@@ -119,10 +125,11 @@ export function CampaignsWorkspace() {
     setError(''); setNotice(''); setEditorOpen(true); setSaving(true);
     try {
       const [draft] = await Promise.all([api<Draft>(`/api/internal/campaigns/${id}`), loadSupportData()]);
-      const messages = { sms: { subject: '', content: '' }, whatsapp: { subject: '', content: '' }, email: { subject: '', content: '' } };
-      for (const message of draft.messages) messages[message.channel] = { subject: message.subject ?? '', content: message.content ?? '' };
+      const messages = { sms: blankMessage(), whatsapp: blankMessage(), email: blankMessage() };
+      for (const message of draft.messages) messages[message.channel] = { subject: message.subject ?? '', content: message.content ?? '', aiInstructions: message.aiInstructions ?? '' };
       const audience = draft.audienceConfig ?? blankAudience();
-      setForm({ id: draft.id, name: draft.name, description: draft.description ?? '', channels: draft.channels, messages, audience: { ...blankAudience(), ...audience }, summary: draft.audienceSummary, recipients: draft.recipients });
+      setForm({ id: draft.id, name: draft.name, description: draft.description ?? '', compositionBrief: draft.compositionBrief ?? '', channels: draft.channels, messages, audience: { ...blankAudience(), ...audience }, summary: draft.audienceSummary, recipients: draft.recipients });
+      setAiProposals({});
       setStep(0); setRecipientPage(1);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not open this campaign draft.'); setEditorOpen(false); }
     finally { setSaving(false); }
@@ -130,10 +137,62 @@ export function CampaignsWorkspace() {
 
   function payload() {
     return {
-      name: form.name.trim(), description: form.description.trim() || null, channels: form.channels,
-      messages: form.channels.map((channel) => ({ channel, content: form.messages[channel].content, ...(channel === 'email' ? { subject: form.messages.email.subject } : {}) })),
+      name: form.name.trim(), description: form.description.trim() || null, compositionBrief: form.compositionBrief,
+      channels: form.channels,
+      messages: form.channels.map((channel) => ({ channel, content: form.messages[channel].content, aiInstructions: form.messages[channel].aiInstructions, ...(channel === 'email' ? { subject: form.messages.email.subject } : {}) })),
       audience: form.audience,
     };
+  }
+
+  async function composeWithAi(action: AiAction, channel?: Channel) {
+    if (!form.compositionBrief.trim()) { setError('Add a campaign brief before using AI composition.'); return; }
+    if (!form.channels.length) { setError('Select at least one channel before using AI composition.'); return; }
+    if (action !== 'generate' && !channel) return;
+    setAiBusy(channel ? `${action}:${channel}` : action); setError('');
+    try {
+      const result = await api<{ messages: Array<{ channel: Channel; subject?: string; content: string }> }>('/api/internal/campaigns/compose', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action, ...(form.id ? { campaignId: form.id } : {}), brief: form.compositionBrief,
+          channels: form.channels, ...(!channel ? { channelInstructions: Object.fromEntries(form.channels.map((selected) => [selected, form.messages[selected].aiInstructions])) } : {}), ...(channel ? {
+            channel,
+            instruction: form.messages[channel].aiInstructions,
+            currentMessage: { subject: form.messages[channel].subject, content: form.messages[channel].content },
+          } : {}),
+        }),
+      });
+      if (action === 'enhance' && channel) {
+        const proposed = result.messages.find((message) => message.channel === channel);
+        if (!proposed) throw new Error('The AI response did not include an improved message. Please retry.');
+        setAiProposals((current) => ({ ...current, [channel]: { subject: proposed.subject ?? '', content: proposed.content, aiInstructions: form.messages[channel].aiInstructions } }));
+      } else {
+        setForm((current) => ({
+          ...current,
+          messages: result.messages.reduce((next, message) => ({
+            ...next,
+            [message.channel]: { ...next[message.channel], content: message.content, ...(message.channel === 'email' ? { subject: message.subject ?? '' } : {}) },
+          }), current.messages),
+        }));
+        if (channel) setAiProposals((current) => ({ ...current, [channel]: undefined }));
+        else setAiProposals({});
+      }
+      setNotice(action === 'enhance' ? 'AI suggestion ready. Review it before accepting.' : action === 'generate' ? 'AI drafts generated. Review and edit each message before saving.' : `${channel?.toUpperCase()} message regenerated. Review and edit it before saving.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'AI composition failed. You can continue writing manually.');
+    } finally { setAiBusy(null); }
+  }
+
+  function acceptAiProposal(channel: Channel) {
+    const proposal = aiProposals[channel];
+    if (!proposal) return;
+    setForm((current) => ({ ...current, messages: { ...current.messages, [channel]: { ...current.messages[channel], content: proposal.content, ...(channel === 'email' ? { subject: proposal.subject } : {}) } } }));
+    setAiProposals((current) => ({ ...current, [channel]: undefined }));
+    setNotice(`${channel.toUpperCase()} suggestion accepted. You can continue editing it.`);
+  }
+
+  function updateMessage(channel: Channel, change: Partial<EditableMessage>) {
+    setForm((current) => ({ ...current, messages: { ...current.messages, [channel]: { ...current.messages[channel], ...change } } }));
+    setAiProposals((current) => ({ ...current, [channel]: undefined }));
   }
 
   async function saveDraft() {
@@ -209,7 +268,39 @@ export function CampaignsWorkspace() {
         {error && <p role="alert" className="mb-5 rounded-lg bg-[#fef3f2] p-3 text-sm text-[var(--status-error)]">{error}</p>}{notice && <p role="status" className="mb-5 rounded-lg bg-[#ecfdf3] p-3 text-sm text-[var(--status-success)]">{notice}</p>}
         {step === 0 && <div className="mx-auto max-w-2xl"><h3 className="text-lg font-semibold text-[var(--brand-navy)]">Campaign details</h3><p className="mt-1 text-sm text-[var(--text-secondary)]">Start with a name. You can save an incomplete draft and finish it later.</p><div className="mt-6 space-y-4"><label className="block text-sm font-semibold">Campaign name<input className="field mt-1.5" maxLength={100} value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="For example, November customer update" /></label><label className="block text-sm font-semibold">Description <span className="font-normal text-[var(--text-secondary)]">(optional)</span><textarea className="field mt-1.5 min-h-28" maxLength={1000} value={form.description} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} placeholder="What is this campaign for?" /></label></div></div>}
         {step === 1 && <div className="mx-auto max-w-3xl"><h3 className="text-lg font-semibold text-[var(--brand-navy)]">Select channels</h3><p className="mt-1 text-sm text-[var(--text-secondary)]">Choose one or more channels. Consent and destination information are checked for each recipient.</p><div className="mt-5 grid gap-3 md:grid-cols-3">{channels.map((channel) => <button key={channel.id} type="button" aria-pressed={form.channels.includes(channel.id)} onClick={() => setForm((current) => ({ ...current, channels: current.channels.includes(channel.id) ? current.channels.filter((item) => item !== channel.id) : [...current.channels, channel.id] }))} className={`rounded-2xl border p-5 text-left transition ${form.channels.includes(channel.id) ? 'border-[var(--brand-teal)] bg-[var(--brand-teal-soft)]' : 'border-[var(--border)] hover:border-[var(--brand-teal)]'}`}><span className="flex items-center justify-between"><strong className="text-[var(--brand-navy)]">{channel.name}</strong><span className={`grid size-5 place-items-center rounded-full border text-xs ${form.channels.includes(channel.id) ? 'border-[var(--brand-teal)] bg-[var(--brand-teal)] text-white' : 'border-[var(--border)]'}`}>{form.channels.includes(channel.id) ? '✓' : ''}</span></span><span className="mt-2 block text-xs text-[var(--text-secondary)]">{channel.detail}</span></button>)}</div>{form.channels.length === 0 && <p className="mt-4 rounded-lg bg-[var(--surface-page)] p-3 text-sm text-[var(--text-secondary)]">No channels selected. You can save this as an incomplete draft.</p>}</div>}
-        {step === 2 && <div className="mx-auto max-w-3xl"><h3 className="text-lg font-semibold text-[var(--brand-navy)]">Compose channel messages</h3><p className="mt-1 text-sm text-[var(--text-secondary)]">Messages are saved separately by channel. Composition is manual; this draft will not send.</p>{form.channels.length === 0 ? <p className="mt-5 rounded-xl bg-[var(--surface-page)] p-5 text-sm text-[var(--text-secondary)]">Select a channel in the previous stage to add a message.</p> : <div className="mt-5 space-y-5">{form.channels.map((channel) => <section key={channel} className="rounded-2xl border border-[var(--border)] p-4 sm:p-5"><div className="flex items-center justify-between"><h4 className="font-semibold text-[var(--brand-navy)]">{channel === 'sms' ? 'SMS message' : channel === 'whatsapp' ? 'WhatsApp message' : 'Email message'}</h4><span className="rounded-full bg-[var(--surface-muted)] px-2.5 py-1 text-[10px] font-semibold uppercase text-[var(--text-secondary)]">{channel}</span></div>{channel === 'email' && <label className="mt-4 block text-sm font-semibold">Subject<input className="field mt-1.5" maxLength={200} value={form.messages.email.subject} onChange={(event) => setForm((current) => ({ ...current, messages: { ...current.messages, email: { ...current.messages.email, subject: event.target.value } } }))} placeholder="Email subject" /></label>}<label className="mt-4 block text-sm font-semibold">Message<textarea className="field mt-1.5 min-h-36" maxLength={20000} value={form.messages[channel].content} onChange={(event) => setForm((current) => ({ ...current, messages: { ...current.messages, [channel]: { ...current.messages[channel], content: event.target.value } } }))} placeholder={channel === 'sms' ? 'Write your SMS…' : channel === 'whatsapp' ? 'Write your WhatsApp message…' : 'Write your email…'} /></label><div className="mt-2 flex justify-between text-xs text-[var(--text-secondary)]"><span>{channel === 'sms' ? `${form.messages.sms.content.length} characters` : `${form.messages[channel].content.length} characters`}</span>{channel === 'sms' && form.messages.sms.content.length > 160 && <span className="text-[var(--status-warning)]">Long SMS messages may be split by the provider.</span>}</div></section>)}</div>}</div>}
+        {step === 2 && <div className="mx-auto max-w-3xl">
+          <h3 className="text-lg font-semibold text-[var(--brand-navy)]">Compose channel messages</h3>
+          <p className="mt-1 text-sm text-[var(--text-secondary)]">Write messages manually or use AI suggestions. Every message remains editable; this draft will not send.</p>
+          <section className="mt-5 rounded-2xl border border-[var(--border)] bg-[var(--surface-page)] p-4 sm:p-5">
+            <label className="block text-sm font-semibold text-[var(--text-primary)]">Campaign brief for AI composition
+              <textarea className="field mt-1.5 min-h-28 bg-white" maxLength={3000} value={form.compositionBrief} onChange={(event) => setForm((current) => ({ ...current, compositionBrief: event.target.value }))} placeholder="What are you announcing? Who is it for? Include confirmed dates, locations, instructions, and the tone you want." />
+            </label>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <p className="max-w-xl text-xs leading-5 text-[var(--text-secondary)]">AI uses only this brief and your messages. Check factual details before saving; do not include private contact data.</p>
+              <button type="button" className="primary-button" disabled={!form.channels.length || Boolean(aiBusy)} onClick={() => void composeWithAi('generate')}>{aiBusy === 'generate' ? 'Generating…' : 'Generate with AI'}</button>
+            </div>
+          </section>
+          {form.channels.length === 0 ? <p className="mt-5 rounded-xl bg-[var(--surface-page)] p-5 text-sm text-[var(--text-secondary)]">Select a channel in the previous stage to add a message.</p> : <div className="mt-5 space-y-5">
+            {form.channels.map((channel) => <section key={channel} className="rounded-2xl border border-[var(--border)] p-4 sm:p-5">
+              <div className="flex items-center justify-between"><h4 className="font-semibold text-[var(--brand-navy)]">{channel === 'sms' ? 'SMS message' : channel === 'whatsapp' ? 'WhatsApp message' : 'Email message'}</h4><span className="rounded-full bg-[var(--surface-muted)] px-2.5 py-1 text-[10px] font-semibold uppercase text-[var(--text-secondary)]">{channel}</span></div>
+              {channel === 'email' && <label className="mt-4 block text-sm font-semibold">Subject<input className="field mt-1.5" maxLength={200} value={form.messages.email.subject} onChange={(event) => updateMessage('email', { subject: event.target.value })} placeholder="Email subject" /></label>}
+              <label className="mt-4 block text-sm font-semibold">Message<textarea className="field mt-1.5 min-h-36" maxLength={20000} value={form.messages[channel].content} onChange={(event) => updateMessage(channel, { content: event.target.value })} placeholder={channel === 'sms' ? 'Write your SMS…' : channel === 'whatsapp' ? 'Write your WhatsApp message…' : 'Write your email…'} /></label>
+              <div className="mt-2 flex justify-between text-xs text-[var(--text-secondary)]"><span>{form.messages[channel].content.length} characters</span>{channel === 'sms' && form.messages.sms.content.length > 160 && <span className="text-[var(--status-warning)]">Long SMS messages may be split by the provider.</span>}</div>
+              <label className="mt-4 block text-xs font-semibold text-[var(--text-secondary)]">Additional instructions for this channel
+                <input className="field mt-1.5 bg-white text-sm font-normal" maxLength={500} value={form.messages[channel].aiInstructions} onChange={(event) => updateMessage(channel, { aiInstructions: event.target.value })} placeholder="For example: make it friendlier, shorter, or add a clearer call to action" />
+              </label>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" className="secondary-button text-xs" disabled={Boolean(aiBusy) || !form.compositionBrief.trim() || !form.messages[channel].content.trim()} onClick={() => void composeWithAi('enhance', channel)}>{aiBusy === 'enhance:' + channel ? 'Preparing suggestion…' : 'Enhance with AI'}</button>
+                <button type="button" className="secondary-button text-xs" disabled={Boolean(aiBusy) || !form.compositionBrief.trim()} onClick={() => void composeWithAi('regenerate', channel)}>{aiBusy === 'regenerate:' + channel ? 'Regenerating…' : 'Regenerate this channel'}</button>
+              </div>
+              {aiProposals[channel] && <div className="mt-4 rounded-xl border border-[var(--brand-teal)] bg-[var(--brand-teal-soft)] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-semibold text-[var(--brand-navy)]">Suggested improvement — your current message is unchanged</p><div className="flex gap-2"><button type="button" className="primary-button px-3 py-2 text-xs" onClick={() => acceptAiProposal(channel)}>Accept suggestion</button><button type="button" className="secondary-button px-3 py-2 text-xs" onClick={() => setAiProposals((current) => ({ ...current, [channel]: undefined }))}>Reject</button></div></div>
+                {channel === 'email' && <p className="mt-3 text-sm"><strong>Subject:</strong> {aiProposals.email?.subject}</p>}
+                <p className="mt-2 whitespace-pre-wrap text-sm leading-6">{aiProposals[channel]?.content}</p>
+              </div>}
+            </section>)}
+          </div>}
+        </div>}
         {step === 3 && <div className="space-y-5"><div><h3 className="text-lg font-semibold text-[var(--brand-navy)]">Select recipients</h3><p className="mt-1 text-sm text-[var(--text-secondary)]">Choose contacts, saved lists, or rules. Eligibility always requires both consent and valid destination information.</p></div>
           <div className="grid gap-3 md:grid-cols-3">{([{id:'manual',label:'Select contacts',detail:'Choose individual active contacts.'},{id:'lists',label:'Contact lists',detail:'Include contacts from saved lists.'},{id:'rules',label:'Build rules',detail:'Filter by existing contact fields.'}] as const).map((item) => <button type="button" key={item.id} aria-pressed={form.audience.mode === item.id} onClick={() => updateAudience({ mode: item.id, ...(item.id === 'manual' ? { listIds: [], rules: [] } : item.id === 'lists' ? { contactIds: [], rules: [] } : { contactIds: [], listIds: [] }) })} className={`rounded-xl border p-4 text-left ${form.audience.mode === item.id ? 'border-[var(--brand-teal)] bg-[var(--brand-teal-soft)]' : 'border-[var(--border)]'}`}><strong className="block text-sm text-[var(--brand-navy)]">{item.label}</strong><span className="mt-1 block text-xs text-[var(--text-secondary)]">{item.detail}</span></button>)}</div>
           {form.audience.mode === 'manual' && <section className="rounded-xl border border-[var(--border)] p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><h4 className="font-semibold text-[var(--text-primary)]">Choose contacts</h4><p className="mt-1 text-xs text-[var(--text-secondary)]">{form.audience.contactIds.length} selected</p></div><button type="button" className="secondary-button text-xs" disabled={!contacts?.data.length} onClick={toggleVisibleContacts}>{allCurrentContactsSelected ? 'Deselect visible results' : 'Select visible results'}</button></div><label className="mt-3 block"><span className="sr-only">Search active contacts</span><input className="field" value={contactSearchInput} onChange={(event) => setContactSearchInput(event.target.value)} placeholder="Search name, phone or email" /></label><div className="mt-3 divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">{contacts?.data.map((contact) => <label key={contact.id} className="flex cursor-pointer items-center gap-3 px-3 py-2.5 text-sm"><input type="checkbox" checked={form.audience.contactIds.includes(contact.id)} onChange={() => updateAudience({ contactIds: form.audience.contactIds.includes(contact.id) ? form.audience.contactIds.filter((id) => id !== contact.id) : [...form.audience.contactIds, contact.id] })} /><span className="min-w-0 flex-1"><strong className="block truncate">{displayName(contact)}</strong><span className="text-xs text-[var(--text-secondary)]">{contact.phone || contact.email || 'No destination'}</span></span><span className="text-[10px] text-[var(--text-secondary)]">{contact.consents?.sms === 'opted_in' ? 'SMS consent' : ''}</span></label>)}{contacts?.data.length === 0 && <p className="p-4 text-sm text-[var(--text-secondary)]">No active contacts match this search.</p>}{!contacts && <p className="p-4 text-sm text-[var(--text-secondary)]">Search to load active contacts.</p>}</div>{contacts && contacts.pagination.pageCount > 1 && <div className="mt-3 flex justify-between text-xs"><span>Page {contactPage} of {contacts.pagination.pageCount}</span><div className="flex gap-2"><button type="button" className="secondary-button px-3 py-2 text-xs" disabled={contactPage <= 1} onClick={() => setContactPage((value) => value - 1)}>Previous</button><button type="button" className="secondary-button px-3 py-2 text-xs" disabled={contactPage >= contacts.pagination.pageCount} onClick={() => setContactPage((value) => value + 1)}>Next</button></div></div>}</section>}

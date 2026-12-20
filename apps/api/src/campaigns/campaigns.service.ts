@@ -7,10 +7,10 @@ import type { CampaignAudienceRuleDto, CampaignChannel, CampaignMessageDto, Save
 
 const allowedChannels = ['sms', 'whatsapp', 'email'] as const;
 const campaignColumns = `id, owner_user_id AS "ownerUserId", name, description, status,
-  channels, audience_config AS "audienceConfig", audience_evaluated_at AS "audienceEvaluatedAt",
+  composition_brief AS "compositionBrief", channels, audience_config AS "audienceConfig", audience_evaluated_at AS "audienceEvaluatedAt",
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 type CampaignRow = {
-  id: string; ownerUserId: string; name: string; description: string | null; status: 'draft';
+  id: string; ownerUserId: string; name: string; description: string | null; compositionBrief: string; status: 'draft';
   channels: CampaignChannel[]; audienceConfig: CampaignAudienceDto; audienceEvaluatedAt: Date | null;
   createdAt: Date; updatedAt: Date;
 };
@@ -127,7 +127,7 @@ export class CampaignsService {
     const campaign = result.rows[0];
     const [messageResult, recipientsResult] = await Promise.all([
       this.database.query<CampaignMessageDto & { updatedAt: Date }>(
-        `SELECT channel, subject, content, updated_at AS "updatedAt" FROM campaign_messages WHERE campaign_id=$1 AND owner_user_id=$2 ORDER BY channel`, [id, ownerUserId],
+        `SELECT channel, subject, content, ai_instructions AS "aiInstructions", updated_at AS "updatedAt" FROM campaign_messages WHERE campaign_id=$1 AND owner_user_id=$2 ORDER BY channel`, [id, ownerUserId],
       ),
       this.database.query<CampaignRecipient>(
         `SELECT r.contact_id AS "contactId", c.first_name AS "firstName", c.last_name AS "lastName", c.phone, c.email,
@@ -138,6 +138,11 @@ export class CampaignsService {
     ]);
     const recipients = recipientsResult.rows;
     return { ...campaign, messages: messageResult.rows, recipients, audienceSummary: summarizeCampaignRecipients(recipients, campaign.channels) };
+  }
+
+  async assertOwned(ownerUserId: string, id: string) {
+    const result = await this.database.query('SELECT id FROM campaigns WHERE id=$1 AND owner_user_id=$2', [id, ownerUserId]);
+    if (!result.rowCount) throw new NotFoundException('Campaign not found.');
   }
 
   async remove(ownerUserId: string, id: string) {
@@ -180,26 +185,26 @@ export class CampaignsService {
     let campaignId = id;
     if (campaignId) {
       await client.query(
-        `UPDATE campaigns SET name=$3, description=$4, channels=$5, audience_config=$6,
+        `UPDATE campaigns SET name=$3, description=$4, composition_brief=$5, channels=$6, audience_config=$7,
            audience_evaluated_at=now(), updated_at=now() WHERE id=$1 AND owner_user_id=$2`,
-        [campaignId, ownerUserId, dto.name, dto.description ?? null, channels, JSON.stringify(audience)],
+        [campaignId, ownerUserId, dto.name, dto.description ?? null, dto.compositionBrief ?? '', channels, JSON.stringify(audience)],
       );
       await client.query('DELETE FROM campaign_messages WHERE campaign_id=$1 AND owner_user_id=$2', [campaignId, ownerUserId]);
       await client.query('DELETE FROM campaign_recipients WHERE campaign_id=$1 AND owner_user_id=$2', [campaignId, ownerUserId]);
     } else {
       const inserted = await client.query<{ id: string }>(
-        `INSERT INTO campaigns (owner_user_id, name, description, channels, audience_config, audience_evaluated_at)
-         VALUES ($1,$2,$3,$4,$5,now()) RETURNING id`,
-        [ownerUserId, dto.name, dto.description ?? null, channels, JSON.stringify(audience)],
+        `INSERT INTO campaigns (owner_user_id, name, description, composition_brief, channels, audience_config, audience_evaluated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,now()) RETURNING id`,
+        [ownerUserId, dto.name, dto.description ?? null, dto.compositionBrief ?? '', channels, JSON.stringify(audience)],
       );
       campaignId = inserted.rows[0].id;
     }
 
     for (const message of messages) {
       await client.query(
-        `INSERT INTO campaign_messages (campaign_id, owner_user_id, channel, subject, content)
-         VALUES ($1,$2,$3,$4,$5)`,
-        [campaignId, ownerUserId, message.channel, message.channel === 'email' ? message.subject ?? '' : null, message.content],
+        `INSERT INTO campaign_messages (campaign_id, owner_user_id, channel, subject, content, ai_instructions)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [campaignId, ownerUserId, message.channel, message.channel === 'email' ? message.subject ?? '' : null, message.content, message.aiInstructions ?? ''],
       );
     }
     if (recipients.length) {
@@ -226,7 +231,7 @@ export class CampaignsService {
     const campaign = result.rows[0];
     if (!campaign) throw new NotFoundException('Campaign not found.');
     const [messages, rows] = await Promise.all([
-      client.query<CampaignMessageDto & { updatedAt: Date }>(`SELECT channel, subject, content, updated_at AS "updatedAt" FROM campaign_messages WHERE campaign_id=$1 AND owner_user_id=$2 ORDER BY channel`, [id, ownerUserId]),
+      client.query<CampaignMessageDto & { updatedAt: Date }>(`SELECT channel, subject, content, ai_instructions AS "aiInstructions", updated_at AS "updatedAt" FROM campaign_messages WHERE campaign_id=$1 AND owner_user_id=$2 ORDER BY channel`, [id, ownerUserId]),
       client.query<CampaignRecipient>(
         `SELECT r.contact_id AS "contactId", c.first_name AS "firstName", c.last_name AS "lastName", c.phone, c.email,
            r.eligible_channels AS "eligibleChannels", r.assigned_channels AS "assignedChannels", r.channel_reasons AS "channelReasons"
@@ -245,7 +250,7 @@ export class CampaignsService {
       if (message.channel !== 'email' && message.subject) throw new BadRequestException('Only email messages have a subject.');
       seen.add(message.channel);
     }
-    return channels.map((channel) => messages.find((message) => message.channel === channel) ?? { channel, content: '', subject: channel === 'email' ? '' : undefined });
+    return channels.map((channel) => messages.find((message) => message.channel === channel) ?? { channel, content: '', subject: channel === 'email' ? '' : undefined, aiInstructions: '' });
   }
 
   private normalizeAudience(audience: CampaignAudienceDto, channels: CampaignChannel[]): CampaignAudienceDto {

@@ -8,6 +8,7 @@ export class CampaignMessageDto {
   @IsIn(CAMPAIGN_CHANNELS) channel!: CampaignChannel;
   @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() : value) @IsString() @MaxLength(200) subject?: string;
   @IsString() @MaxLength(20000) content = '';
+  @IsOptional() @IsString() @MaxLength(500) aiInstructions?: string;
 }
 
 export class CampaignAudienceRuleDto {
@@ -28,6 +29,7 @@ export class CampaignAudienceDto {
 export class SaveCampaignDto {
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value) @IsString() @MinLength(1) @MaxLength(100) name!: string;
   @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() || null : value) @IsString() @MaxLength(1000) description?: string | null;
+  @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() : value) @IsString() @MaxLength(3000) compositionBrief = '';
   @IsOptional() @IsArray() @ArrayMaxSize(3) @IsIn(CAMPAIGN_CHANNELS, { each: true }) channels: CampaignChannel[] = [];
   @IsOptional() @IsArray() @ArrayMaxSize(3) @ValidateNested({ each: true }) @Type(() => CampaignMessageDto) messages: CampaignMessageDto[] = [];
   @IsOptional() @ValidateNested() @Type(() => CampaignAudienceDto) audience: CampaignAudienceDto = new CampaignAudienceDto();

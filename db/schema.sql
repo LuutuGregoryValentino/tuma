@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
   owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 100),
   description TEXT,
+  composition_brief TEXT NOT NULL DEFAULT '' CHECK (length(composition_brief) <= 3000),
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft')),
   channels TEXT[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (channels <@ ARRAY['sms','whatsapp','email']::text[]),
   audience_config JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(audience_config) = 'object'),
@@ -155,6 +156,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
 );
 
 CREATE INDEX IF NOT EXISTS campaigns_owner_updated_idx ON campaigns(owner_user_id, updated_at DESC);
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS composition_brief TEXT NOT NULL DEFAULT '' CHECK (length(composition_brief) <= 3000);
 
 CREATE TABLE IF NOT EXISTS campaign_messages (
   campaign_id UUID NOT NULL,
@@ -162,12 +164,14 @@ CREATE TABLE IF NOT EXISTS campaign_messages (
   channel TEXT NOT NULL CHECK (channel IN ('sms','whatsapp','email')),
   subject TEXT,
   content TEXT NOT NULL DEFAULT '',
+  ai_instructions TEXT NOT NULL DEFAULT '' CHECK (length(ai_instructions) <= 500),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (campaign_id, channel),
   CONSTRAINT campaign_messages_campaign_owner_fk
     FOREIGN KEY (campaign_id, owner_user_id) REFERENCES campaigns(id, owner_user_id) ON DELETE CASCADE,
   CONSTRAINT campaign_messages_email_subject_check CHECK (channel = 'email' OR subject IS NULL)
 );
+ALTER TABLE campaign_messages ADD COLUMN IF NOT EXISTS ai_instructions TEXT NOT NULL DEFAULT '' CHECK (length(ai_instructions) <= 500);
 
 CREATE TABLE IF NOT EXISTS campaign_recipients (
   campaign_id UUID NOT NULL,
