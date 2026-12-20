@@ -7,11 +7,11 @@ import type { CampaignAudienceRuleDto, CampaignChannel, CampaignMessageDto, Save
 
 const allowedChannels = ['sms', 'whatsapp', 'email'] as const;
 const campaignColumns = `id, owner_user_id AS "ownerUserId", name, description, status,
-  composition_brief AS "compositionBrief", channels, audience_config AS "audienceConfig", audience_evaluated_at AS "audienceEvaluatedAt",
+  composition_brief AS "compositionBrief", risk_held AS "riskHeld", channels, audience_config AS "audienceConfig", audience_evaluated_at AS "audienceEvaluatedAt",
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 type CampaignRow = {
   id: string; ownerUserId: string; name: string; description: string | null; compositionBrief: string; status: 'draft';
-  channels: CampaignChannel[]; audienceConfig: CampaignAudienceDto; audienceEvaluatedAt: Date | null;
+  channels: CampaignChannel[]; audienceConfig: CampaignAudienceDto; audienceEvaluatedAt: Date | null; riskHeld: boolean;
   createdAt: Date; updatedAt: Date;
 };
 type AudienceCandidate = {
@@ -185,7 +185,7 @@ export class CampaignsService {
     let campaignId = id;
     if (campaignId) {
       await client.query(
-        `UPDATE campaigns SET name=$3, description=$4, composition_brief=$5, channels=$6, audience_config=$7,
+        `UPDATE campaigns SET name=$3, description=$4, composition_brief=$5, channels=$6, audience_config=$7, risk_held=true,
            audience_evaluated_at=now(), updated_at=now() WHERE id=$1 AND owner_user_id=$2`,
         [campaignId, ownerUserId, dto.name, dto.description ?? null, dto.compositionBrief ?? '', channels, JSON.stringify(audience)],
       );

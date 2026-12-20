@@ -13,12 +13,22 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT,
   auth_user_id TEXT,
   role user_role NOT NULL DEFAULT 'user',
+  account_status TEXT NOT NULL DEFAULT 'active' CHECK (account_status IN ('active', 'suspended')),
+  email_verified BOOLEAN,
+  phone_verified BOOLEAN,
+  business_identity_applicable BOOLEAN,
+  business_identity_verified BOOLEAN,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_user_id TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS account_status TEXT NOT NULL DEFAULT 'active' CHECK (account_status IN ('active', 'suspended'));
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_verified BOOLEAN;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS business_identity_applicable BOOLEAN;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS business_identity_verified BOOLEAN;
 CREATE UNIQUE INDEX IF NOT EXISTS users_auth_user_id_idx ON users(auth_user_id) WHERE auth_user_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS users_role_idx ON users(role);
 
@@ -147,6 +157,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
   description TEXT,
   composition_brief TEXT NOT NULL DEFAULT '' CHECK (length(composition_brief) <= 3000),
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft')),
+  risk_held BOOLEAN NOT NULL DEFAULT true,
   channels TEXT[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (channels <@ ARRAY['sms','whatsapp','email']::text[]),
   audience_config JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(audience_config) = 'object'),
   audience_evaluated_at TIMESTAMPTZ,
@@ -194,3 +205,27 @@ CREATE TABLE IF NOT EXISTS campaign_recipients (
 
 CREATE INDEX IF NOT EXISTS campaign_recipients_owner_contact_idx
   ON campaign_recipients(owner_user_id, contact_id);
+
+CREATE TABLE IF NOT EXISTS campaign_risk_assessments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  campaign_id UUID NOT NULL,
+  owner_user_id UUID NOT NULL,
+  campaign_updated_at TIMESTAMPTZ NOT NULL,
+  risk_score SMALLINT NOT NULL CHECK (risk_score BETWEEN 0 AND 100),
+  risk_level TEXT NOT NULL CHECK (risk_level IN ('low', 'additional_verification', 'manual_review', 'hold', 'restricted')),
+  recommended_action TEXT NOT NULL CHECK (recommended_action IN ('allow', 'additional_verification', 'manual_review', 'hold_pending_investigation', 'resolve_restrictions')),
+  flags JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(flags) = 'array'),
+  rule_set_version TEXT NOT NULL,
+  assessed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  assessment_status TEXT NOT NULL CHECK (assessment_status IN ('completed', 'restricted')),
+  is_held BOOLEAN NOT NULL,
+  CONSTRAINT campaign_risk_assessments_campaign_owner_fk
+    FOREIGN KEY (campaign_id, owner_user_id) REFERENCES campaigns(id, owner_user_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS campaign_risk_assessments_history_idx
+  ON campaign_risk_assessments(owner_user_id, campaign_id, assessed_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS campaign_risk_assessments_held_idx
+  ON campaign_risk_assessments(owner_user_id, is_held, assessed_at DESC);
+
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS risk_held BOOLEAN NOT NULL DEFAULT true;

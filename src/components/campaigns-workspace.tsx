@@ -12,7 +12,8 @@ type Message = { channel: Channel; subject?: string | null; content: string; aiI
 type EditableMessage = { subject: string; content: string; aiInstructions: string };
 type Recipient = { contactId: string; firstName: string | null; lastName: string | null; phone: string | null; email: string | null; eligibleChannels: Channel[]; assignedChannels: Channel[]; channelReasons: Record<string, string[]> };
 type Summary = { selectedContacts: number; eligiblePerChannel: Partial<Record<Channel, number>>; contactsMissingContactInformation: number; contactsWithoutRequiredConsent: number; contactsWithNoEligibleChannel: number; unassignedContacts: number; plannedChannelAssignments: number };
-type Draft = { id: string; name: string; description: string | null; compositionBrief: string; status: 'draft'; channels: Channel[]; audienceConfig: Audience; audienceSummary: Summary; recipients: Recipient[]; messages: Message[]; createdAt: string; updatedAt: string; recipientCount?: number; assignedCount?: number };
+type Draft = { id: string; name: string; description: string | null; compositionBrief: string; status: 'draft'; riskHeld: boolean; channels: Channel[]; audienceConfig: Audience; audienceSummary: Summary; recipients: Recipient[]; messages: Message[]; createdAt: string; updatedAt: string; recipientCount?: number; assignedCount?: number };
+type RiskAssessment = { id: string; riskScore: number; riskLevel: 'low' | 'additional_verification' | 'manual_review' | 'hold' | 'restricted'; recommendedAction: 'allow' | 'additional_verification' | 'manual_review' | 'hold_pending_investigation' | 'resolve_restrictions'; flags: Array<{ code: string; points: number; explanation: string; hardRestriction: boolean }>; ruleSetVersion: string; assessmentStatus: 'completed' | 'restricted'; isHeld: boolean; assessedAt: string; isCurrent: boolean };
 type Contact = { id: string; firstName: string | null; lastName: string | null; phone: string | null; email: string | null; consents?: Record<string, string> };
 type ContactList = { id: string; name: string; memberCount?: number };
 type Page<T> = { data: T[]; pagination: { page: number; limit: number; total: number; pageCount: number } };
@@ -50,6 +51,29 @@ function Stat({ label, value }: { label: string; value: number }) {
   return <div className="rounded-xl border border-[var(--border)] bg-white p-3"><p className="text-xs text-[var(--text-secondary)]">{label}</p><p className="mt-1 text-xl font-semibold text-[var(--brand-navy)]">{value}</p></div>;
 }
 
+function TrustSafetyReview({ assessment }: { assessment: RiskAssessment }) {
+  const actionLabels: Record<RiskAssessment['recommendedAction'], string> = {
+    allow: 'Low risk — allowed by this assessment',
+    additional_verification: 'Additional verification required',
+    manual_review: 'Manual review required',
+    hold_pending_investigation: 'Hold pending investigation',
+    resolve_restrictions: 'Resolve hard restrictions before dispatch',
+  };
+  const levelLabels: Record<RiskAssessment['riskLevel'], string> = {
+    low: 'Low risk', additional_verification: 'Verification required', manual_review: 'Manual review', hold: 'Investigation hold', restricted: 'Restricted',
+  };
+  return <section aria-label="Trust and Safety campaign assessment" className="rounded-2xl border border-[var(--border)] p-5">
+    <div className="flex flex-wrap items-start justify-between gap-4">
+      <div><p className="text-xs font-semibold uppercase tracking-wide text-[var(--brand-teal)]">Trust &amp; Safety</p><h4 className="mt-1 text-lg font-semibold text-[var(--brand-navy)]">Campaign risk assessment</h4><p className="mt-1 text-sm text-[var(--text-secondary)]">Rule set {assessment.ruleSetVersion} · {new Date(assessment.assessedAt).toLocaleString()}</p></div>
+      <div className={`rounded-xl px-4 py-3 text-right ${assessment.isHeld ? 'bg-[#fffaeb]' : 'bg-[var(--brand-teal-soft)]'}`}><p className="text-2xl font-bold text-[var(--brand-navy)]">{assessment.riskScore}<span className="text-sm font-medium"> / 100</span></p><p className="text-xs font-semibold">{levelLabels[assessment.riskLevel]}</p></div>
+    </div>
+    <div className="mt-4 flex flex-wrap gap-2"><span className={`rounded-full px-3 py-1 text-xs font-semibold ${assessment.isHeld ? 'bg-[#fffaeb] text-[#93370d]' : 'bg-[#ecfdf3] text-[#067647]'}`}>{assessment.isHeld ? 'Held' : 'Not held'}</span><span className="rounded-full bg-[var(--surface-muted)] px-3 py-1 text-xs font-semibold text-[var(--text-secondary)]">{actionLabels[assessment.recommendedAction]}</span></div>
+    <div className="mt-4"><h5 className="text-sm font-semibold text-[var(--text-primary)]">Triggered indicators</h5>{assessment.flags.length ? <ul className="mt-2 space-y-2">{assessment.flags.map((flag) => <li key={flag.code} className="flex items-start justify-between gap-3 rounded-lg bg-[var(--surface-page)] px-3 py-2.5 text-sm"><span><strong className="block">{flag.explanation}</strong>{flag.hardRestriction && <span className="mt-1 inline-block text-xs font-semibold text-[var(--status-error)]">Hard restriction</span>}</span><span className="shrink-0 text-xs font-semibold text-[var(--text-secondary)]">{flag.points ? `+${flag.points}` : 'Restriction'}</span></li>)}</ul> : <p className="mt-2 rounded-lg bg-[var(--surface-page)] p-3 text-sm text-[var(--text-secondary)]">No configured risk indicators were triggered. Existing consent and account restrictions still apply.</p>}</div>
+    {!assessment.isCurrent && <p role="alert" className="mt-3 rounded-lg bg-[#fef3f2] p-3 text-sm text-[var(--status-error)]">This assessment is stale and cannot authorize dispatch. Reassess the saved campaign.</p>}
+    <p className="mt-4 text-xs leading-5 text-[var(--text-secondary)]">A risk assessment never grants consent. A campaign is dispatch-authorized only while its current assessment allows it, the sender account is active, and all assigned contacts remain eligible.</p>
+  </section>;
+}
+
 export function CampaignsWorkspace() {
   const [drafts, setDrafts] = useState<Page<Draft> | null>(null);
   const [page, setPage] = useState(1);
@@ -71,6 +95,8 @@ export function CampaignsWorkspace() {
   const [previewBusy, setPreviewBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState<string | null>(null);
   const [aiProposals, setAiProposals] = useState<Partial<Record<Channel, EditableMessage>>>({});
+  const [riskAssessment, setRiskAssessment] = useState<RiskAssessment | null>(null);
+  const [assessmentBusy, setAssessmentBusy] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -116,13 +142,13 @@ export function CampaignsWorkspace() {
 
   async function openNew() {
     setError(''); setNotice(''); setForm(blankForm()); setStep(0); setContacts(null); setContactSearchInput(''); setContactSearch(''); setContactPage(1); setRecipientPage(1);
-    setAiProposals({});
+    setAiProposals({}); setRiskAssessment(null);
     setEditorOpen(true);
     try { await loadSupportData(); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load campaign setup data.'); }
   }
 
   async function openDraft(id: string) {
-    setError(''); setNotice(''); setEditorOpen(true); setSaving(true);
+    setError(''); setNotice(''); setRiskAssessment(null); setEditorOpen(true); setSaving(true);
     try {
       const [draft] = await Promise.all([api<Draft>(`/api/internal/campaigns/${id}`), loadSupportData()]);
       const messages = { sms: blankMessage(), whatsapp: blankMessage(), email: blankMessage() };
@@ -203,20 +229,33 @@ export function CampaignsWorkspace() {
         method: form.id ? 'PUT' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload()),
       });
       setForm((current) => ({ ...current, id: saved.id, summary: saved.audienceSummary, recipients: saved.recipients }));
+      setRiskAssessment(null);
       setReloadKey((key) => key + 1);
       setNotice('Draft saved. No messages have been sent.');
-      return true;
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save this campaign.'); return false; }
+      return saved;
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save this campaign.'); return null; }
     finally { setSaving(false); }
   }
 
   async function continueTo(nextStep: number) {
     if (nextStep === 1 && !form.name.trim()) { setError('Enter a campaign name to continue.'); setStep(0); return; }
     if (nextStep === 2 && form.channels.length === 0) { setError('Select at least one channel to compose a message.'); setStep(1); return; }
-    if (nextStep === 4) {
-      const previewSaved = await saveDraft();
-      if (!previewSaved) return;
-    } else if (form.name.trim() && !(await saveDraft())) return;
+    if (nextStep === 4 && !form.name.trim()) { setError('Enter a campaign name before requesting its Trust & Safety assessment.'); setStep(0); return; }
+    if (form.name.trim()) {
+      const saved = await saveDraft();
+      if (!saved) return;
+      if (nextStep === 4) {
+        setAssessmentBusy(true); setError('');
+        try {
+          const assessment = await api<RiskAssessment>(`/api/internal/campaigns/${saved.id}/risk-assessments`, { method: 'POST' });
+          setRiskAssessment({ ...assessment, isCurrent: true });
+        } catch (cause) {
+          setRiskAssessment(null);
+          setError(cause instanceof Error ? `Trust & Safety assessment failed: ${cause.message}` : 'Trust & Safety assessment failed. Review cannot be approved.');
+          return;
+        } finally { setAssessmentBusy(false); }
+      }
+    }
     setStep(nextStep); setError('');
   }
 
@@ -258,7 +297,7 @@ export function CampaignsWorkspace() {
     {error && !editorOpen && <div role="alert" className="rounded-xl border border-[#fecdca] bg-[#fef3f2] px-4 py-3 text-sm text-[var(--status-error)]">{error}</div>}{notice && !editorOpen && <div role="status" className="rounded-xl border border-[#abefc6] bg-[#ecfdf3] px-4 py-3 text-sm text-[var(--status-success)]">{notice}</div>}
     <section className="card overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4"><div><h2 className="font-semibold text-[var(--text-primary)]">Campaign drafts</h2><p className="mt-1 text-xs text-[var(--text-secondary)]">Drafts are saved for planning. This workspace does not send messages.</p></div><span className="rounded-full bg-[var(--surface-muted)] px-3 py-1 text-xs font-semibold text-[var(--text-secondary)]">{drafts?.pagination.total ?? 0} drafts</span></div>
       {error && !editorOpen && <p role="alert" className="border-b border-[var(--border)] bg-[#fef3f2] px-5 py-3 text-sm text-[var(--status-error)]">{error}</p>}
-      <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead className="bg-[var(--surface-page)] text-xs text-[var(--text-secondary)]"><tr><th className="px-5 py-3">Campaign</th><th className="px-5 py-3">Channels</th><th className="px-5 py-3">Audience</th><th className="px-5 py-3">Updated</th><th className="px-5 py-3">Status</th><th className="px-5 py-3">Actions</th></tr></thead><tbody>{drafts?.data.map((draft) => <tr key={draft.id} className="border-t border-[var(--border)]"><td className="px-5 py-4"><button onClick={() => void openDraft(draft.id)} className="font-semibold text-[var(--brand-teal)] hover:underline">{draft.name}</button>{draft.description && <p className="mt-1 max-w-md truncate text-xs text-[var(--text-secondary)]">{draft.description}</p>}</td><td className="px-5 py-4">{draft.channels.length ? draft.channels.map((channel) => channel.toUpperCase()).join(' · ') : 'Not selected'}</td><td className="px-5 py-4">{draft.recipientCount ?? 0} selected · {draft.assignedCount ?? 0} allocated</td><td className="whitespace-nowrap px-5 py-4 text-xs text-[var(--text-secondary)]">{new Date(draft.updatedAt).toLocaleString()}</td><td className="px-5 py-4"><span className="rounded-full bg-[var(--brand-teal-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--brand-teal)]">Draft</span></td><td className="px-5 py-4"><div className="flex gap-3"><button onClick={() => void openDraft(draft.id)} className="text-xs font-semibold text-[var(--brand-teal)]">Edit</button><button onClick={() => void deleteDraft(draft)} className="text-xs font-semibold text-[var(--status-error)]">Delete</button></div></td></tr>)}</tbody></table>{loading && <p className="p-10 text-center text-sm text-[var(--text-secondary)]">Loading campaign drafts…</p>}{!loading && drafts?.data.length === 0 && <div className="p-12 text-center"><span className="mx-auto grid size-12 place-items-center rounded-2xl bg-[var(--brand-teal-soft)] text-[var(--brand-teal)]"><Icon name="campaigns" /></span><p className="mt-4 font-semibold text-[var(--text-primary)]">No campaign drafts yet</p><p className="mt-1 text-sm text-[var(--text-secondary)]">Create a draft to compose channel messages and plan an audience.</p></div>}{drafts && drafts.pagination.pageCount > 1 && <div className="flex items-center justify-between border-t border-[var(--border)] px-5 py-3 text-xs"><span>Page {page} of {drafts.pagination.pageCount}</span><div className="flex gap-2"><button className="secondary-button px-3 py-2 text-xs" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><button className="secondary-button px-3 py-2 text-xs" disabled={page >= drafts.pagination.pageCount} onClick={() => setPage(page + 1)}>Next</button></div></div>}</div>
+      <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead className="bg-[var(--surface-page)] text-xs text-[var(--text-secondary)]"><tr><th className="px-5 py-3">Campaign</th><th className="px-5 py-3">Channels</th><th className="px-5 py-3">Audience</th><th className="px-5 py-3">Updated</th><th className="px-5 py-3">Status</th><th className="px-5 py-3">Actions</th></tr></thead><tbody>{drafts?.data.map((draft) => <tr key={draft.id} className="border-t border-[var(--border)]"><td className="px-5 py-4"><button onClick={() => void openDraft(draft.id)} className="font-semibold text-[var(--brand-teal)] hover:underline">{draft.name}</button>{draft.description && <p className="mt-1 max-w-md truncate text-xs text-[var(--text-secondary)]">{draft.description}</p>}</td><td className="px-5 py-4">{draft.channels.length ? draft.channels.map((channel) => channel.toUpperCase()).join(' · ') : 'Not selected'}</td><td className="px-5 py-4">{draft.recipientCount ?? 0} selected · {draft.assignedCount ?? 0} allocated</td><td className="whitespace-nowrap px-5 py-4 text-xs text-[var(--text-secondary)]">{new Date(draft.updatedAt).toLocaleString()}</td><td className="px-5 py-4"><span className="rounded-full bg-[var(--brand-teal-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--brand-teal)]">{draft.riskHeld ? 'Assessment required / held' : 'Low risk · not held'}</span></td><td className="px-5 py-4"><div className="flex gap-3"><button onClick={() => void openDraft(draft.id)} className="text-xs font-semibold text-[var(--brand-teal)]">Edit</button><button onClick={() => void deleteDraft(draft)} className="text-xs font-semibold text-[var(--status-error)]">Delete</button></div></td></tr>)}</tbody></table>{loading && <p className="p-10 text-center text-sm text-[var(--text-secondary)]">Loading campaign drafts…</p>}{!loading && drafts?.data.length === 0 && <div className="p-12 text-center"><span className="mx-auto grid size-12 place-items-center rounded-2xl bg-[var(--brand-teal-soft)] text-[var(--brand-teal)]"><Icon name="campaigns" /></span><p className="mt-4 font-semibold text-[var(--text-primary)]">No campaign drafts yet</p><p className="mt-1 text-sm text-[var(--text-secondary)]">Create a draft to compose channel messages and plan an audience.</p></div>}{drafts && drafts.pagination.pageCount > 1 && <div className="flex items-center justify-between border-t border-[var(--border)] px-5 py-3 text-xs"><span>Page {page} of {drafts.pagination.pageCount}</span><div className="flex gap-2"><button className="secondary-button px-3 py-2 text-xs" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><button className="secondary-button px-3 py-2 text-xs" disabled={page >= drafts.pagination.pageCount} onClick={() => setPage(page + 1)}>Next</button></div></div>}</div>
     </section>
 
     {editorOpen && <CampaignDialog onClose={() => setEditorOpen(false)}>
@@ -314,9 +353,10 @@ export function CampaignsWorkspace() {
           <section className="rounded-2xl border border-[var(--border)] p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wide text-[var(--brand-teal)]">Draft details</p><h4 className="mt-1 text-xl font-semibold text-[var(--brand-navy)]">{form.name || 'Untitled campaign'}</h4><p className="mt-1 text-sm text-[var(--text-secondary)]">{form.description || 'No description'}</p></div><span className="rounded-full bg-[var(--brand-teal-soft)] px-3 py-1 text-xs font-semibold text-[var(--brand-teal)]">Draft</span></div><p className="mt-3 text-sm text-[var(--text-body)]">Channels: {form.channels.length ? form.channels.map((channel) => channel.toUpperCase()).join(', ') : 'None selected'}</p></section>
           {form.channels.map((channel) => <section key={channel} className="rounded-2xl border border-[var(--border)] p-5"><h4 className="font-semibold text-[var(--brand-navy)]">{channel.toUpperCase()} message</h4>{channel === 'email' && <p className="mt-2 text-sm"><strong>Subject:</strong> {form.messages.email.subject || <span className="text-[var(--status-warning)]">No subject</span>}</p>}<p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[var(--text-body)]">{form.messages[channel].content || <span className="text-[var(--status-warning)]">No message content</span>}</p></section>)}
           {summary && <section className="rounded-2xl border border-[var(--border)] p-5"><h4 className="font-semibold text-[var(--brand-navy)]">Audience and eligibility</h4><div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4"><Stat label="Selected" value={summary.selectedContacts} /><Stat label="Missing contact info" value={summary.contactsMissingContactInformation} /><Stat label="Without consent" value={summary.contactsWithoutRequiredConsent} /><Stat label="Unassigned" value={summary.unassignedContacts} /></div><div className="mt-3 space-y-2">{form.channels.map((channel) => <p key={channel} className="text-sm"><strong>{channel.toUpperCase()}:</strong> {summary.eligiblePerChannel[channel] ?? 0} eligible contacts · {form.recipients.filter((recipient) => recipient.assignedChannels.includes(channel)).length} assigned</p>)}</div><p className="mt-2 text-sm font-semibold">Total planned channel assignments: {summary.plannedChannelAssignments}</p><p className="mt-3 text-xs leading-5 text-[var(--text-secondary)]">Contacts without channel-specific opt-in or a valid destination are excluded from assignments. No consent records are changed by campaign planning.</p></section>}
+          {riskAssessment && <TrustSafetyReview assessment={riskAssessment} />}
         </div>}
       </main>
-      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] bg-white px-5 py-4 sm:px-7"><button className="text-sm font-semibold text-[var(--text-secondary)]" disabled={saving} onClick={() => setEditorOpen(false)}>Close</button><div className="flex flex-wrap gap-2"><button className="secondary-button" disabled={saving} onClick={() => void saveDraft()}>{saving ? 'Saving…' : 'Save draft'}</button>{step > 0 && <button className="secondary-button" disabled={saving} onClick={() => setStep((value) => value - 1)}>Back</button>}{step < 4 && <button className="primary-button" disabled={saving || previewBusy} onClick={() => void continueTo(step + 1)}>{saving ? 'Saving…' : step === 3 ? 'Save audience and review' : 'Save and continue'} <Icon name="arrow" size={16} /></button>}{step === 4 && <button className="primary-button" disabled={saving} onClick={() => void saveDraft()}>{saving ? 'Saving…' : 'Save review'}</button>}</div></footer>
+      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] bg-white px-5 py-4 sm:px-7"><button className="text-sm font-semibold text-[var(--text-secondary)]" disabled={saving} onClick={() => setEditorOpen(false)}>Close</button><div className="flex flex-wrap gap-2"><button className="secondary-button" disabled={saving || assessmentBusy} onClick={() => void (step === 4 ? continueTo(4) : saveDraft())}>{assessmentBusy ? 'Assessing…' : step === 4 ? 'Save and reassess' : 'Save draft'}</button>{step > 0 && <button className="secondary-button" disabled={saving || assessmentBusy} onClick={() => setStep((value) => value - 1)}>Back</button>}{step < 4 && <button className="primary-button" disabled={saving || previewBusy || assessmentBusy} onClick={() => void continueTo(step + 1)}>{saving ? 'Saving…' : step === 3 ? 'Save audience and review' : 'Save and continue'} <Icon name="arrow" size={16} /></button>}{step === 4 && <button className="primary-button" disabled={saving || assessmentBusy} onClick={() => void continueTo(4)}>{assessmentBusy ? 'Assessing…' : saving ? 'Saving…' : 'Save and reassess'}</button>}</div></footer>
     </CampaignDialog>}
   </div>;
 }
