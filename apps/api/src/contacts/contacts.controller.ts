@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import type { IncomingMessage } from 'node:http';
 import { AuthenticationGuard } from '../auth/authentication.guard';
 import { CurrentUser } from '../auth/auth.controller';
 import type { AuthenticatedRequest } from '../auth/authenticated-user';
@@ -51,8 +52,8 @@ export class ContactsController {
   }
 
   @Post(':id/consent-events')
-  recordConsent(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string, @Body() body: RecordConsentEventDto) {
-    return this.contacts.recordConsent(user.id, id, body);
+  recordConsent(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string, @Body() body: RecordConsentEventDto, @Req() request: IncomingMessage) {
+    return this.contacts.recordConsent(user.id, id, body, request.socket.remoteAddress ?? null);
   }
 
   @Post(':id/restore')

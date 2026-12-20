@@ -40,8 +40,8 @@ class CampaignDatabase {
       return { rows: this.contacts };
     }
     if (sql.startsWith('INSERT INTO campaigns')) {
-      const [ownerUserId, name, description, compositionBrief, channels, audienceConfig] = values;
-      const row = { id: campaignId, ownerUserId, name, description, compositionBrief, status: 'draft', channels, audienceConfig: JSON.parse(audienceConfig), audienceEvaluatedAt: new Date(), createdAt: new Date(), updatedAt: new Date() };
+      const [ownerUserId, name, description, compositionBrief, channels, audienceConfig, accountability] = values;
+      const row = { id: campaignId, ownerUserId, name, description, compositionBrief, status: 'draft', channels, audienceConfig: JSON.parse(audienceConfig), accountability: JSON.parse(accountability), audienceEvaluatedAt: new Date(), createdAt: new Date(), updatedAt: new Date() };
       this.campaigns.push(row);
       return { rows: [{ id: row.id }], rowCount: 1 };
     }
@@ -52,7 +52,7 @@ class CampaignDatabase {
     if (sql.startsWith('UPDATE campaigns SET name=')) {
       const row = this.campaigns.find((item) => item.id === values[0] && item.ownerUserId === values[1]);
       if (!row) return { rows: [], rowCount: 0 };
-      Object.assign(row, { name: values[2], description: values[3], compositionBrief: values[4], channels: values[5], audienceConfig: JSON.parse(values[6]), updatedAt: new Date() });
+      Object.assign(row, { name: values[2], description: values[3], compositionBrief: values[4], channels: values[5], audienceConfig: JSON.parse(values[6]), accountability: JSON.parse(values[7]), updatedAt: new Date() });
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith('DELETE FROM campaign_messages')) {
@@ -129,6 +129,13 @@ test('rejects duplicate or invalid channel content during draft validation', asy
   await assert.rejects(service.create(ownerA, draft({ channels: ['sms', 'sms'] })), BadRequestException);
   await assert.rejects(service.create(ownerA, draft({ messages: [{ channel: 'whatsapp', content: 'Wrong channel' }] })), BadRequestException);
   await assert.rejects(service.create(ownerA, draft({ messages: [{ channel: 'sms', subject: 'Not allowed', content: 'Hello' }] })), BadRequestException);
+});
+
+test('persists sender accountability fields with the owner-scoped campaign draft', async () => {
+  const service = new CampaignsService(new CampaignDatabase());
+  const accountability = { purpose: 'Account updates', recipientRelationship: 'customers', contactSource: 'website_registration', lawfulBasisType: 'consent', lawfulBasisExplanation: 'Contacts opted into SMS', evidenceRetained: true, evidenceReference: 'form-4' };
+  const saved = await service.create(ownerA, draft({ accountability }));
+  assert.deepEqual(saved.accountability, accountability);
 });
 
 test('allocates eligible contacts evenly without assigning one contact to multiple channels', () => {

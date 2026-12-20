@@ -112,6 +112,9 @@ CREATE TABLE IF NOT EXISTS contact_channel_consents (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (contact_id, channel)
 );
+ALTER TABLE contact_channel_consents ADD COLUMN IF NOT EXISTS date_obtained DATE;
+ALTER TABLE contact_channel_consents ADD COLUMN IF NOT EXISTS purpose TEXT;
+ALTER TABLE contact_channel_consents ADD COLUMN IF NOT EXISTS evidence JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(evidence) = 'object');
 
 CREATE TABLE IF NOT EXISTS contact_consent_events (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -122,6 +125,16 @@ CREATE TABLE IF NOT EXISTS contact_consent_events (
   evidence JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(evidence) = 'object'),
   occurred_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE contact_consent_events ADD COLUMN IF NOT EXISTS date_obtained DATE;
+ALTER TABLE contact_consent_events ADD COLUMN IF NOT EXISTS purpose TEXT;
+ALTER TABLE contact_consent_events ADD COLUMN IF NOT EXISTS recorded_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE contact_consent_events ADD COLUMN IF NOT EXISTS recorded_ip INET;
+ALTER TABLE contact_consent_events ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ;
+UPDATE contact_consent_events SET recorded_at=occurred_at WHERE recorded_at IS NULL;
+UPDATE contact_consent_events SET recorded_at=occurred_at
+  WHERE recorded_by_user_id IS NULL AND recorded_at > occurred_at + interval '1 minute';
+ALTER TABLE contact_consent_events ALTER COLUMN recorded_at SET DEFAULT now();
+ALTER TABLE contact_consent_events ALTER COLUMN recorded_at SET NOT NULL;
 
 CREATE INDEX IF NOT EXISTS contact_consent_events_contact_channel_idx
   ON contact_consent_events(contact_id, channel, occurred_at DESC);
@@ -158,6 +171,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
   composition_brief TEXT NOT NULL DEFAULT '' CHECK (length(composition_brief) <= 3000),
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft')),
   risk_held BOOLEAN NOT NULL DEFAULT true,
+  accountability_declaration JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(accountability_declaration) = 'object'),
   channels TEXT[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (channels <@ ARRAY['sms','whatsapp','email']::text[]),
   audience_config JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(audience_config) = 'object'),
   audience_evaluated_at TIMESTAMPTZ,
@@ -229,3 +243,22 @@ CREATE INDEX IF NOT EXISTS campaign_risk_assessments_held_idx
   ON campaign_risk_assessments(owner_user_id, is_held, assessed_at DESC);
 
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS risk_held BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS accountability_declaration JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(accountability_declaration) = 'object');
+
+CREATE TABLE IF NOT EXISTS campaign_sender_declarations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  campaign_id UUID NOT NULL,
+  owner_user_id UUID NOT NULL,
+  sender_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  campaign_updated_at TIMESTAMPTZ NOT NULL,
+  declaration_version TEXT NOT NULL,
+  declaration JSONB NOT NULL CHECK (jsonb_typeof(declaration) = 'object'),
+  recorded_ip INET,
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT campaign_sender_declarations_campaign_owner_fk
+    FOREIGN KEY (campaign_id, owner_user_id) REFERENCES campaigns(id, owner_user_id) ON DELETE CASCADE,
+  CONSTRAINT campaign_sender_declarations_sender_owner_check CHECK (sender_user_id = owner_user_id)
+);
+CREATE INDEX IF NOT EXISTS campaign_sender_declarations_history_idx
+  ON campaign_sender_declarations(owner_user_id, campaign_id, recorded_at DESC, id DESC);
+ALTER TABLE campaign_risk_assessments ADD COLUMN IF NOT EXISTS sender_declaration_id UUID REFERENCES campaign_sender_declarations(id) ON DELETE SET NULL;

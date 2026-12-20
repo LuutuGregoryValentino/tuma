@@ -1,9 +1,12 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import process from "node:process";
 import pg from "pg";
 
-for (const file of [".env.local", ".env"]) {
+const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
+for (const file of [join(repositoryRoot, ".env.local"), join(repositoryRoot, ".env")]) {
   if (existsSync(file)) process.loadEnvFile(file);
 }
 

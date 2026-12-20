@@ -175,8 +175,10 @@ export class ContactsService {
 
   async consentHistory(ownerUserId: string, contactId: string) {
     await this.get(ownerUserId, contactId);
-    const result = await this.database.query<{ id: string; channel: string; eventType: string; source: string; evidence: Record<string, unknown>; occurredAt: Date }>(
-      `SELECT e.id, e.channel, e.event_type AS "eventType", e.source, e.evidence, e.occurred_at AS "occurredAt"
+    const result = await this.database.query<{ id: string; channel: string; eventType: string; source: string; evidence: Record<string, unknown>; dateObtained: string | null; purpose: string | null; recordedByUserId: string | null; recordedIp: string | null; recordedAt: Date; occurredAt: Date }>(
+      `SELECT e.id, e.channel, e.event_type AS "eventType", e.source, e.evidence,
+         e.date_obtained AS "dateObtained", e.purpose, e.recorded_by_user_id AS "recordedByUserId",
+         e.recorded_ip AS "recordedIp", e.recorded_at AS "recordedAt", e.occurred_at AS "occurredAt"
        FROM contact_consent_events e JOIN contacts c ON c.id=e.contact_id
        WHERE e.contact_id=$1 AND c.owner_user_id=$2 ORDER BY e.occurred_at DESC, e.id DESC LIMIT 100`, [contactId, ownerUserId],
     );
@@ -241,30 +243,32 @@ export class ContactsService {
 
   async consent(ownerUserId: string, contactId: string) {
     await this.get(ownerUserId, contactId);
-    const result = await this.database.query<{ channel: string; state: string; source: string | null; updatedAt: Date }>(
-      `SELECT c.channel, c.state, c.source, c.updated_at AS "updatedAt"
+    const result = await this.database.query<{ channel: string; state: string; source: string | null; dateObtained: string | null; purpose: string | null; evidence: Record<string, unknown>; updatedAt: Date }>(
+      `SELECT c.channel, c.state, c.source, c.date_obtained AS "dateObtained", c.purpose, c.evidence, c.updated_at AS "updatedAt"
        FROM contact_channel_consents c JOIN contacts p ON p.id=c.contact_id
        WHERE c.contact_id=$1 AND p.owner_user_id=$2 ORDER BY c.channel`, [contactId, ownerUserId],
     );
     const current = new Map(result.rows.map((row) => [row.channel, row]));
-    return ['sms', 'whatsapp', 'email'].map((channel) => current.get(channel) ?? { channel, state: 'unknown', source: null, updatedAt: null });
+    return ['sms', 'whatsapp', 'email'].map((channel) => current.get(channel) ?? { channel, state: 'unknown', source: null, dateObtained: null, purpose: null, evidence: {}, updatedAt: null });
   }
 
-  async recordConsent(ownerUserId: string, contactId: string, dto: RecordConsentEventDto) {
+  async recordConsent(ownerUserId: string, contactId: string, dto: RecordConsentEventDto, recordedIp: string | null = null) {
     const state = dto.eventType === 'granted' ? 'opted_in' : 'opted_out';
+    const evidence = { ...(dto.evidence ?? {}), ...(dto.evidenceReference ? { reference: dto.evidenceReference } : {}), ...(dto.evidenceDescription ? { description: dto.evidenceDescription } : {}) };
     await this.database.transaction(async (client) => {
       await this.assertContactOwned(client, ownerUserId, contactId);
       await client.query(
-        `INSERT INTO contact_consent_events (contact_id, channel, event_type, source, evidence)
-         VALUES ($1,$2,$3,$4,$5)`,
-        [contactId, dto.channel, dto.eventType, dto.source, dto.evidence ?? {}],
+        `INSERT INTO contact_consent_events (contact_id, channel, event_type, source, evidence, date_obtained, purpose, recorded_by_user_id, recorded_ip, recorded_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now())`,
+        [contactId, dto.channel, dto.eventType, dto.source, evidence, dto.dateObtained ?? null, dto.purpose ?? null, ownerUserId, recordedIp],
       );
       await client.query(
-        `INSERT INTO contact_channel_consents (contact_id, channel, state, source, updated_at)
-         VALUES ($1,$2,$3,$4,now())
+        `INSERT INTO contact_channel_consents (contact_id, channel, state, source, date_obtained, purpose, evidence, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,now())
          ON CONFLICT (contact_id, channel) DO UPDATE
-         SET state=EXCLUDED.state, source=EXCLUDED.source, updated_at=now()`,
-        [contactId, dto.channel, state, dto.source],
+         SET state=EXCLUDED.state, source=EXCLUDED.source, date_obtained=EXCLUDED.date_obtained,
+             purpose=EXCLUDED.purpose, evidence=EXCLUDED.evidence, updated_at=now()`,
+        [contactId, dto.channel, state, dto.source, dto.dateObtained ?? null, dto.purpose ?? null, evidence],
       );
     });
     return this.consent(ownerUserId, contactId);

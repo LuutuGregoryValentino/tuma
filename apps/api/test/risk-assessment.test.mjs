@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { AuthenticationGuard } from '../dist/auth/authentication.guard.js';
-import { TrustSafetyController } from '../dist/trust-safety/trust-safety.controller.js';
+import { TrustSafetyAdminController, TrustSafetyController } from '../dist/trust-safety/trust-safety.controller.js';
 import { assessCampaignRisk, DEFAULT_TRUST_SAFETY_RULES } from '../dist/trust-safety/risk-assessment.engine.js';
 import { TrustSafetyService } from '../dist/trust-safety/trust-safety.service.js';
 
@@ -19,6 +19,8 @@ const baseInput = (overrides = {}) => ({
   channels: ['sms'],
   previousCampaignCount: 2,
   assignedRecipientsMeetConsent: true,
+  senderDeclarationConfirmed: true,
+  accountability: { purpose: 'Account update', contactSource: 'online_signup_form', lawfulBasisExplanation: 'Recipients opted into SMS', evidenceRetained: true, consentEvidenceConsistent: true },
   ...overrides,
 });
 
@@ -55,10 +57,24 @@ test('first-campaign audience thresholds are mutually exclusive and use strict g
 });
 
 test('skips risk rules when historical or verification data is unavailable', () => {
-  const result = assessCampaignRisk({ assessedAt: now, sender: {}, audienceSize: 5000, channels: ['sms'], payloadMetadata: null });
+  const result = assessCampaignRisk({ assessedAt: now, sender: {}, audienceSize: 5000, channels: ['sms'], senderDeclarationConfirmed: true, accountability: { purpose: 'Update', contactSource: 'website_registration', lawfulBasisExplanation: 'Opt-in', evidenceRetained: true }, payloadMetadata: null });
   assert.equal(result.riskScore, 0);
   assert.deepEqual(result.flags, []);
   assert.equal(result.recommendedAction, 'allow');
+});
+
+test('scores missing declarations and inconsistent consent records without changing eligibility', () => {
+  const missing = assessCampaignRisk(baseInput({ senderDeclarationConfirmed: false, accountability: { purpose: '', contactSource: '', lawfulBasisExplanation: '', evidenceRetained: false } }));
+  assert.ok(missing.flags.some((flag) => flag.code === 'sender_declaration_missing' && flag.hardRestriction));
+  assert.ok(missing.flags.some((flag) => flag.code === 'campaign_purpose_missing'));
+  assert.ok(missing.flags.some((flag) => flag.code === 'contact_source_missing'));
+  assert.ok(missing.flags.some((flag) => flag.code === 'lawful_basis_explanation_missing'));
+  assert.ok(missing.flags.some((flag) => flag.code === 'sender_reports_evidence_unavailable'));
+  const unavailable = assessCampaignRisk(baseInput({ accountability: { ...baseInput().accountability, evidenceRetained: false } }));
+  assert.equal(unavailable.recommendedAction, 'additional_verification', 'unavailable evidence requests clarification rather than asserting abuse');
+  const inconsistent = assessCampaignRisk(baseInput({ accountability: { ...baseInput().accountability, consentEvidenceConsistent: false } }));
+  assert.ok(inconsistent.flags.some((flag) => flag.code === 'declaration_inconsistent_with_consent_records'));
+  assert.equal(inconsistent.isHeld, true);
 });
 
 test('does not duplicate flags and caps the risk score at 100', () => {
@@ -109,6 +125,7 @@ test('campaign assessment, history, and dispatch authorization are owner-scoped 
 
   db.campaign.updatedAt = new Date(now.getTime() + 1000);
   db.campaign.riskHeld = true;
+  await service.recordSenderDeclaration(ownerA, campaignId, { lawfulBasisConfirmed: true, supportingRecordsConfirmed: true, withdrawalsRespectedConfirmed: true, informationAccurateConfirmed: true }, null);
   const second = await service.assessCampaign(ownerA, campaignId);
   assert.notEqual(first.id, second.id);
   assert.equal(db.assessments.length, 2, 'reassessment appends a new immutable record');
@@ -117,6 +134,42 @@ test('campaign assessment, history, and dispatch authorization are owner-scoped 
 
   await assert.rejects(service.latest(ownerB, campaignId), NotFoundException);
   await assert.rejects(service.assessCampaign(ownerB, campaignId), NotFoundException);
+});
+
+test('validates and appends immutable sender declarations for the owned campaign', async () => {
+  const db = new TrustSafetyDatabase();
+  const service = new TrustSafetyService(db);
+  const confirmations = { lawfulBasisConfirmed: true, supportingRecordsConfirmed: true, withdrawalsRespectedConfirmed: true, informationAccurateConfirmed: true };
+  await assert.rejects(service.recordSenderDeclaration(ownerA, campaignId, { ...confirmations, lawfulBasisConfirmed: false }, null), BadRequestException);
+  const saved = await service.recordSenderDeclaration(ownerA, campaignId, confirmations, '127.0.0.1');
+  assert.equal(saved.senderUserId, ownerA);
+  assert.equal(saved.declarationVersion, 'tuma-sender-accountability-v1');
+  assert.equal(db.declarationValues[1], ownerA);
+  assert.equal(db.declarationValues[4], '127.0.0.1');
+  await assert.rejects(service.recordSenderDeclaration(ownerB, campaignId, confirmations, null), NotFoundException);
+});
+
+test('blocks declaration recording when required accountability fields or unusual-source explanation are missing', async () => {
+  const db = new TrustSafetyDatabase();
+  db.campaign.accountability = { ...db.campaign.accountability, contactSource: 'other', unusualSourceExplanation: '' };
+  const service = new TrustSafetyService(db);
+  await assert.rejects(service.recordSenderDeclaration(ownerA, campaignId, { lawfulBasisConfirmed: true, supportingRecordsConfirmed: true, withdrawalsRespectedConfirmed: true, informationAccurateConfirmed: true }, null), BadRequestException);
+});
+
+test('assesses and persistently holds campaigns with no declaration for the saved campaign version', async () => {
+  const db = new TrustSafetyDatabase();
+  db.campaign.declarationId = null;
+  const result = await new TrustSafetyService(db).assessCampaign(ownerA, campaignId);
+  assert.equal(result.riskLevel, 'restricted');
+  assert.equal(result.isHeld, true);
+  assert.ok(result.flags.some((flag) => flag.code === 'sender_declaration_missing'));
+  assert.equal(db.campaign.riskHeld, true);
+});
+
+test('administrator campaign review endpoints require an admin role', async () => {
+  const controller = new TrustSafetyAdminController(new TrustSafetyService(new TrustSafetyDatabase()));
+  await assert.rejects(controller.list({ role: 'user' }, '50'), ForbiddenException);
+  assert.ok((Reflect.getMetadata(GUARDS_METADATA, TrustSafetyAdminController) ?? []).includes(AuthenticationGuard));
 });
 
 test('dispatch authorization blocks holds, suspended senders, and consent changes', async () => {
@@ -147,7 +200,7 @@ test('link and attachment risk checks consume metadata only and never fetch or i
 class TrustSafetyDatabase {
   constructor() {
     this.campaign = {
-      id: campaignId, ownerUserId: ownerA, channels: ['sms'], updatedAt: now, createdAt: new Date(now.getTime() - 30 * 86400000),
+      id: campaignId, ownerUserId: ownerA, channels: ['sms'], accountability: { purpose: 'Account update', recipientRelationship: 'customers', contactSource: 'online_signup_form', lawfulBasisType: 'consent', lawfulBasisExplanation: 'They opted in', evidenceRetained: true }, declarationId: 'declaration-1', consentEvidenceConsistent: true, updatedAt: now, createdAt: new Date(now.getTime() - 30 * 86400000),
       accountStatus: 'active', emailVerified: null, phoneVerified: null, businessIdentityApplicable: null,
       businessIdentityVerified: null, previousCampaignCount: 1, audienceSize: 0, riskHeld: true,
     };
@@ -165,6 +218,14 @@ class TrustSafetyDatabase {
     }
     if (sql.includes('FROM campaign_messages')) return { rows: [{ content: 'Notice without a link.' }] };
     if (sql.includes('SELECT EXISTS')) return { rows: [{ invalid: this.invalidEligibility }] };
+    if (sql.includes('accountability_declaration AS accountability') && sql.includes('FOR UPDATE')) {
+      return { rows: this.campaign.ownerUserId === values[1] ? [{ updatedAt: this.campaign.updatedAt, accountability: this.campaign.accountability }] : [] };
+    }
+    if (sql.startsWith('INSERT INTO campaign_sender_declarations')) {
+      this.declarationValues = values;
+      if (this.campaign.ownerUserId === values[1]) this.campaign.declarationId = 'declaration-new';
+      return { rows: [{ id: 'declaration-new', recordedAt: now }], rowCount: 1 };
+    }
     if (sql.startsWith('INSERT INTO campaign_risk_assessments')) {
       const [campaign, owner, campaignUpdatedAt, riskScore, riskLevel, recommendedAction, flags, ruleSetVersion, assessedAt, assessmentStatus, isHeld] = values;
       const row = { id: `assessment-${this.assessments.length + 1}`, campaignId: campaign, ownerUserId: owner, campaignUpdatedAt, riskScore, riskLevel, recommendedAction, flags: JSON.parse(flags), ruleSetVersion, assessedAt, assessmentStatus, isHeld };

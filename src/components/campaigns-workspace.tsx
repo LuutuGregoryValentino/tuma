@@ -12,13 +12,15 @@ type Message = { channel: Channel; subject?: string | null; content: string; aiI
 type EditableMessage = { subject: string; content: string; aiInstructions: string };
 type Recipient = { contactId: string; firstName: string | null; lastName: string | null; phone: string | null; email: string | null; eligibleChannels: Channel[]; assignedChannels: Channel[]; channelReasons: Record<string, string[]> };
 type Summary = { selectedContacts: number; eligiblePerChannel: Partial<Record<Channel, number>>; contactsMissingContactInformation: number; contactsWithoutRequiredConsent: number; contactsWithNoEligibleChannel: number; unassignedContacts: number; plannedChannelAssignments: number };
-type Draft = { id: string; name: string; description: string | null; compositionBrief: string; status: 'draft'; riskHeld: boolean; channels: Channel[]; audienceConfig: Audience; audienceSummary: Summary; recipients: Recipient[]; messages: Message[]; createdAt: string; updatedAt: string; recipientCount?: number; assignedCount?: number };
+type Accountability = { purpose: string; recipientRelationship: string; contactSource: string; lawfulBasisType: string; lawfulBasisExplanation: string; evidenceRetained: boolean | null; evidenceReference: string; unusualBasis: boolean; unusualSourceExplanation: string };
+type DeclarationConfirmations = { lawfulBasisConfirmed: boolean; supportingRecordsConfirmed: boolean; withdrawalsRespectedConfirmed: boolean; informationAccurateConfirmed: boolean };
+type Draft = { id: string; name: string; description: string | null; compositionBrief: string; status: 'draft'; riskHeld: boolean; accountability?: Partial<Accountability>; channels: Channel[]; audienceConfig: Audience; audienceSummary: Summary; recipients: Recipient[]; messages: Message[]; createdAt: string; updatedAt: string; recipientCount?: number; assignedCount?: number };
 type RiskAssessment = { id: string; riskScore: number; riskLevel: 'low' | 'additional_verification' | 'manual_review' | 'hold' | 'restricted'; recommendedAction: 'allow' | 'additional_verification' | 'manual_review' | 'hold_pending_investigation' | 'resolve_restrictions'; flags: Array<{ code: string; points: number; explanation: string; hardRestriction: boolean }>; ruleSetVersion: string; assessmentStatus: 'completed' | 'restricted'; isHeld: boolean; assessedAt: string; isCurrent: boolean };
 type Contact = { id: string; firstName: string | null; lastName: string | null; phone: string | null; email: string | null; consents?: Record<string, string> };
 type ContactList = { id: string; name: string; memberCount?: number };
 type Page<T> = { data: T[]; pagination: { page: number; limit: number; total: number; pageCount: number } };
 type ContactFields = { standardFields: Array<{ field: string; label: string }>; customFields: string[] };
-type Form = { id?: string; name: string; description: string; compositionBrief: string; channels: Channel[]; messages: Record<Channel, EditableMessage>; audience: Audience; summary: Summary | null; recipients: Recipient[] };
+type Form = { id?: string; name: string; description: string; compositionBrief: string; channels: Channel[]; messages: Record<Channel, EditableMessage>; audience: Audience; accountability: Accountability; confirmations: DeclarationConfirmations; summary: Summary | null; recipients: Recipient[] };
 type AiAction = 'generate' | 'enhance' | 'regenerate';
 
 const channels: Array<{ id: Channel; name: string; detail: string }> = [
@@ -28,7 +30,9 @@ const channels: Array<{ id: Channel; name: string; detail: string }> = [
 ];
 const blankAudience = (): Audience => ({ mode: 'manual', distribution: 'even', contactIds: [], listIds: [], rules: [], assignments: {} });
 const blankMessage = (): EditableMessage => ({ subject: '', content: '', aiInstructions: '' });
-const blankForm = (): Form => ({ name: '', description: '', compositionBrief: '', channels: [], messages: { sms: blankMessage(), whatsapp: blankMessage(), email: blankMessage() }, audience: blankAudience(), summary: null, recipients: [] });
+const blankAccountability = (): Accountability => ({ purpose: '', recipientRelationship: '', contactSource: '', lawfulBasisType: '', lawfulBasisExplanation: '', evidenceRetained: null, evidenceReference: '', unusualBasis: false, unusualSourceExplanation: '' });
+const blankConfirmations = (): DeclarationConfirmations => ({ lawfulBasisConfirmed: false, supportingRecordsConfirmed: false, withdrawalsRespectedConfirmed: false, informationAccurateConfirmed: false });
+const blankForm = (): Form => ({ name: '', description: '', compositionBrief: '', channels: [], messages: { sms: blankMessage(), whatsapp: blankMessage(), email: blankMessage() }, audience: blankAudience(), accountability: blankAccountability(), confirmations: blankConfirmations(), summary: null, recipients: [] });
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, cache: 'no-store' });
@@ -123,6 +127,7 @@ export function CampaignsWorkspace() {
   const displayedRecipients = useMemo(() => form.recipients.slice((recipientPage - 1) * 25, recipientPage * 25), [form.recipients, recipientPage]);
   const allCurrentContactsSelected = Boolean(contacts?.data.length && contacts.data.every((contact) => form.audience.contactIds.includes(contact.id)));
   const selectedChannels = form.channels;
+  const declarationConfirmed = Object.values(form.confirmations).every(Boolean);
 
   function toggleVisibleContacts() {
     const visibleIds = contacts?.data.map((contact) => contact.id) ?? [];
@@ -154,7 +159,7 @@ export function CampaignsWorkspace() {
       const messages = { sms: blankMessage(), whatsapp: blankMessage(), email: blankMessage() };
       for (const message of draft.messages) messages[message.channel] = { subject: message.subject ?? '', content: message.content ?? '', aiInstructions: message.aiInstructions ?? '' };
       const audience = draft.audienceConfig ?? blankAudience();
-      setForm({ id: draft.id, name: draft.name, description: draft.description ?? '', compositionBrief: draft.compositionBrief ?? '', channels: draft.channels, messages, audience: { ...blankAudience(), ...audience }, summary: draft.audienceSummary, recipients: draft.recipients });
+      setForm({ id: draft.id, name: draft.name, description: draft.description ?? '', compositionBrief: draft.compositionBrief ?? '', channels: draft.channels, messages, audience: { ...blankAudience(), ...audience }, accountability: { ...blankAccountability(), ...(draft.accountability ?? {}) }, confirmations: blankConfirmations(), summary: draft.audienceSummary, recipients: draft.recipients });
       setAiProposals({});
       setStep(0); setRecipientPage(1);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not open this campaign draft.'); setEditorOpen(false); }
@@ -165,6 +170,7 @@ export function CampaignsWorkspace() {
     return {
       name: form.name.trim(), description: form.description.trim() || null, compositionBrief: form.compositionBrief,
       channels: form.channels,
+      accountability: form.accountability,
       messages: form.channels.map((channel) => ({ channel, content: form.messages[channel].content, aiInstructions: form.messages[channel].aiInstructions, ...(channel === 'email' ? { subject: form.messages.email.subject } : {}) })),
       audience: form.audience,
     };
@@ -240,23 +246,31 @@ export function CampaignsWorkspace() {
   async function continueTo(nextStep: number) {
     if (nextStep === 1 && !form.name.trim()) { setError('Enter a campaign name to continue.'); setStep(0); return; }
     if (nextStep === 2 && form.channels.length === 0) { setError('Select at least one channel to compose a message.'); setStep(1); return; }
-    if (nextStep === 4 && !form.name.trim()) { setError('Enter a campaign name before requesting its Trust & Safety assessment.'); setStep(0); return; }
+    if (nextStep === 4 && !form.name.trim()) { setError('Enter a campaign name before reviewing this campaign.'); setStep(0); return; }
     if (form.name.trim()) {
       const saved = await saveDraft();
       if (!saved) return;
-      if (nextStep === 4) {
-        setAssessmentBusy(true); setError('');
-        try {
-          const assessment = await api<RiskAssessment>(`/api/internal/campaigns/${saved.id}/risk-assessments`, { method: 'POST' });
-          setRiskAssessment({ ...assessment, isCurrent: true });
-        } catch (cause) {
-          setRiskAssessment(null);
-          setError(cause instanceof Error ? `Trust & Safety assessment failed: ${cause.message}` : 'Trust & Safety assessment failed. Review cannot be approved.');
-          return;
-        } finally { setAssessmentBusy(false); }
-      }
+      if (nextStep === 4) setRiskAssessment(null);
     }
     setStep(nextStep); setError('');
+  }
+
+  async function confirmAccountabilityAndAssess() {
+    if (!form.id) { setError('Save this campaign before recording its declaration.'); return; }
+    setAssessmentBusy(true); setError(''); setRiskAssessment(null);
+    try {
+      const saved = await saveDraft();
+      if (!saved) return;
+      await api(`/api/internal/campaigns/${saved.id}/risk-assessments/declarations`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(form.confirmations),
+      });
+      const assessment = await api<RiskAssessment>(`/api/internal/campaigns/${saved.id}/risk-assessments`, { method: 'POST' });
+      setRiskAssessment({ ...assessment, isCurrent: true });
+      setNotice('Sender declaration recorded and campaign assessed. This does not send messages or establish consent for any contact.');
+    } catch (cause) {
+      setError(cause instanceof Error ? `Review could not be completed: ${cause.message}` : 'Review could not be completed.');
+    } finally { setAssessmentBusy(false); }
   }
 
   async function refreshAudiencePreview(save = false) {
@@ -351,12 +365,26 @@ export function CampaignsWorkspace() {
         </div>}
         {step === 4 && <div className="mx-auto max-w-4xl space-y-5"><div><h3 className="text-lg font-semibold text-[var(--brand-navy)]">Review campaign draft</h3><p className="mt-1 text-sm text-[var(--text-secondary)]">Review saved details and recipient eligibility. This is a draft only; no messages will be sent.</p></div>{messageWarnings.length > 0 && <p className="rounded-xl border border-[#fedf89] bg-[#fffaeb] p-4 text-sm text-[var(--status-warning)]">Add message content for: {messageWarnings.map((channel) => channel.toUpperCase()).join(', ')}.</p>}{form.channels.length === 0 && <p className="rounded-xl border border-[#fedf89] bg-[#fffaeb] p-4 text-sm text-[var(--status-warning)]">No channels have been selected.</p>}{!summary && <p className="rounded-xl border border-[#fedf89] bg-[#fffaeb] p-4 text-sm text-[var(--status-warning)]">Audience eligibility has not been evaluated yet. Return to Recipients and preview the audience.</p>}
           <section className="rounded-2xl border border-[var(--border)] p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wide text-[var(--brand-teal)]">Draft details</p><h4 className="mt-1 text-xl font-semibold text-[var(--brand-navy)]">{form.name || 'Untitled campaign'}</h4><p className="mt-1 text-sm text-[var(--text-secondary)]">{form.description || 'No description'}</p></div><span className="rounded-full bg-[var(--brand-teal-soft)] px-3 py-1 text-xs font-semibold text-[var(--brand-teal)]">Draft</span></div><p className="mt-3 text-sm text-[var(--text-body)]">Channels: {form.channels.length ? form.channels.map((channel) => channel.toUpperCase()).join(', ') : 'None selected'}</p></section>
+          <section className="rounded-2xl border border-[var(--border)] p-5"><p className="text-xs font-semibold uppercase tracking-wide text-[var(--brand-teal)]">Sender accountability</p><h4 className="mt-1 text-lg font-semibold text-[var(--brand-navy)]">Campaign and contact source</h4><p className="mt-1 text-sm text-[var(--text-secondary)]">These statements are recorded with your campaign review. An existing customer relationship does not by itself grant marketing consent.</p>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <label className="block text-sm font-semibold sm:col-span-2">Campaign purpose<textarea className="field mt-1.5 min-h-20" maxLength={1000} value={form.accountability.purpose} onChange={(event) => setForm((current) => ({ ...current, accountability: { ...current.accountability, purpose: event.target.value } }))} placeholder="What is this campaign intended to communicate?" /></label>
+              <label className="block text-sm font-semibold">Intended recipient relationship<select className="field mt-1.5" value={form.accountability.recipientRelationship} onChange={(event) => setForm((current) => ({ ...current, accountability: { ...current.accountability, recipientRelationship: event.target.value } }))}><option value="">Choose relationship</option><option value="customers">Customers</option><option value="subscribers">Subscribers</option><option value="event_attendees">Event attendees</option><option value="leads">Leads</option><option value="members">Members</option><option value="other">Other</option></select></label>
+              <label className="block text-sm font-semibold">Contact source<select className="field mt-1.5" value={form.accountability.contactSource} onChange={(event) => setForm((current) => ({ ...current, accountability: { ...current.accountability, contactSource: event.target.value } }))}><option value="">Choose source</option><option value="website_registration">Website registration</option><option value="online_signup_form">Online sign-up form</option><option value="paper_registration">Paper registration</option><option value="in_person_registration">In-person registration</option><option value="existing_customer_records">Existing customer records</option><option value="imported_consent_records">Imported consent records</option><option value="other">Other</option></select></label>
+              <label className="block text-sm font-semibold">Lawful basis category<select className="field mt-1.5" value={form.accountability.lawfulBasisType} onChange={(event) => setForm((current) => ({ ...current, accountability: { ...current.accountability, lawfulBasisType: event.target.value } }))}><option value="">Choose basis</option><option value="consent">Consent</option><option value="contract">Contract</option><option value="legal_obligation">Legal obligation</option><option value="legitimate_interests">Legitimate interests</option><option value="other">Other</option></select></label>
+              <label className="block text-sm font-semibold">How was permission or another basis obtained?<textarea className="field mt-1.5 min-h-20" maxLength={2000} value={form.accountability.lawfulBasisExplanation} onChange={(event) => setForm((current) => ({ ...current, accountability: { ...current.accountability, lawfulBasisExplanation: event.target.value } }))} placeholder="Describe the process and how it applies to these selected contacts." /></label>
+              <label className="block text-sm font-semibold">Are supporting records retained?<select className="field mt-1.5" value={form.accountability.evidenceRetained === null ? '' : String(form.accountability.evidenceRetained)} onChange={(event) => setForm((current) => ({ ...current, accountability: { ...current.accountability, evidenceRetained: event.target.value === '' ? null : event.target.value === 'true' } }))}><option value="">Choose one</option><option value="true">Yes</option><option value="false">No / not available</option></select></label>
+              <label className="block text-sm font-semibold sm:col-span-2">Evidence reference or description (optional)<input className="field mt-1.5" maxLength={2000} value={form.accountability.evidenceReference} onChange={(event) => setForm((current) => ({ ...current, accountability: { ...current.accountability, evidenceReference: event.target.value } }))} placeholder="Internal record name or reference; do not enter identity documents" /></label>
+              <label className="flex items-start gap-2 text-sm sm:col-span-2"><input className="mt-1" type="checkbox" checked={form.accountability.unusualBasis} onChange={(event) => setForm((current) => ({ ...current, accountability: { ...current.accountability, unusualBasis: event.target.checked } }))} /><span>My contact source or lawful basis is unusual and needs explanation.</span></label>
+              {(form.accountability.contactSource === 'other' || form.accountability.lawfulBasisType === 'other' || form.accountability.unusualBasis) && <label className="block text-sm font-semibold sm:col-span-2">Explain the unusual source or basis<textarea className="field mt-1.5 min-h-20" maxLength={2000} value={form.accountability.unusualSourceExplanation} onChange={(event) => setForm((current) => ({ ...current, accountability: { ...current.accountability, unusualSourceExplanation: event.target.value } }))} /></label>}
+            </div>
+            <div className="mt-5 rounded-xl bg-[var(--surface-page)] p-4"><h5 className="text-sm font-semibold">Sender declaration</h5><p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">To record this campaign version for review, confirm all statements. This is an accountability record, not proof of consent and not a transfer of Tuma’s legal responsibilities.</p><div className="mt-3 space-y-2 text-sm">{([['lawfulBasisConfirmed', 'I have a lawful basis for using the selected contacts for this campaign.'], ['supportingRecordsConfirmed', 'I have retained supporting records where applicable.'], ['withdrawalsRespectedConfirmed', 'I will respect withdrawals and opt-outs.'], ['informationAccurateConfirmed', 'The information I supplied for this campaign is accurate.']] as const).map(([key, label]) => <label key={key} className="flex items-start gap-2"><input className="mt-1" type="checkbox" checked={form.confirmations[key]} onChange={(event) => setForm((current) => ({ ...current, confirmations: { ...current.confirmations, [key]: event.target.checked } }))} /><span>{label}</span></label>)}</div></div>
+          </section>
           {form.channels.map((channel) => <section key={channel} className="rounded-2xl border border-[var(--border)] p-5"><h4 className="font-semibold text-[var(--brand-navy)]">{channel.toUpperCase()} message</h4>{channel === 'email' && <p className="mt-2 text-sm"><strong>Subject:</strong> {form.messages.email.subject || <span className="text-[var(--status-warning)]">No subject</span>}</p>}<p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[var(--text-body)]">{form.messages[channel].content || <span className="text-[var(--status-warning)]">No message content</span>}</p></section>)}
           {summary && <section className="rounded-2xl border border-[var(--border)] p-5"><h4 className="font-semibold text-[var(--brand-navy)]">Audience and eligibility</h4><div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4"><Stat label="Selected" value={summary.selectedContacts} /><Stat label="Missing contact info" value={summary.contactsMissingContactInformation} /><Stat label="Without consent" value={summary.contactsWithoutRequiredConsent} /><Stat label="Unassigned" value={summary.unassignedContacts} /></div><div className="mt-3 space-y-2">{form.channels.map((channel) => <p key={channel} className="text-sm"><strong>{channel.toUpperCase()}:</strong> {summary.eligiblePerChannel[channel] ?? 0} eligible contacts · {form.recipients.filter((recipient) => recipient.assignedChannels.includes(channel)).length} assigned</p>)}</div><p className="mt-2 text-sm font-semibold">Total planned channel assignments: {summary.plannedChannelAssignments}</p><p className="mt-3 text-xs leading-5 text-[var(--text-secondary)]">Contacts without channel-specific opt-in or a valid destination are excluded from assignments. No consent records are changed by campaign planning.</p></section>}
           {riskAssessment && <TrustSafetyReview assessment={riskAssessment} />}
         </div>}
       </main>
-      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] bg-white px-5 py-4 sm:px-7"><button className="text-sm font-semibold text-[var(--text-secondary)]" disabled={saving} onClick={() => setEditorOpen(false)}>Close</button><div className="flex flex-wrap gap-2"><button className="secondary-button" disabled={saving || assessmentBusy} onClick={() => void (step === 4 ? continueTo(4) : saveDraft())}>{assessmentBusy ? 'Assessing…' : step === 4 ? 'Save and reassess' : 'Save draft'}</button>{step > 0 && <button className="secondary-button" disabled={saving || assessmentBusy} onClick={() => setStep((value) => value - 1)}>Back</button>}{step < 4 && <button className="primary-button" disabled={saving || previewBusy || assessmentBusy} onClick={() => void continueTo(step + 1)}>{saving ? 'Saving…' : step === 3 ? 'Save audience and review' : 'Save and continue'} <Icon name="arrow" size={16} /></button>}{step === 4 && <button className="primary-button" disabled={saving || assessmentBusy} onClick={() => void continueTo(4)}>{assessmentBusy ? 'Assessing…' : saving ? 'Saving…' : 'Save and reassess'}</button>}</div></footer>
+      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] bg-white px-5 py-4 sm:px-7"><button className="text-sm font-semibold text-[var(--text-secondary)]" disabled={saving} onClick={() => setEditorOpen(false)}>Close</button><div className="flex flex-wrap gap-2"><button className="secondary-button" disabled={saving || assessmentBusy} onClick={() => void saveDraft()}>{saving ? 'Saving…' : 'Save draft'}</button>{step > 0 && <button className="secondary-button" disabled={saving || assessmentBusy} onClick={() => setStep((value) => value - 1)}>Back</button>}{step < 4 && <button className="primary-button" disabled={saving || previewBusy || assessmentBusy} onClick={() => void continueTo(step + 1)}>{saving ? 'Saving…' : step === 3 ? 'Save audience and review' : 'Save and continue'} <Icon name="arrow" size={16} /></button>}{step === 4 && <button className="primary-button" disabled={saving || assessmentBusy || !declarationConfirmed} onClick={() => void confirmAccountabilityAndAssess()}>{assessmentBusy ? 'Recording and assessing…' : 'Confirm declarations and assess'} <Icon name="arrow" size={16} /></button>}</div></footer>
     </CampaignDialog>}
   </div>;
 }

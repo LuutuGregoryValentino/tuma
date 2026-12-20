@@ -253,6 +253,32 @@ test('records grant and withdrawal events with matching current-state upserts in
   assert.ok(calls.filter(({ sql }) => sql.includes('owner_user_id')).every(({ values }) => values.includes(ownerA)));
 });
 
+test('records channel-specific consent provenance without replacing or deleting event history', async () => {
+  const calls = [];
+  const db = database({
+    transaction: async (work) => work({ query: async (sql, values) => { calls.push({ sql, values }); return { rows: [{ id: contactId }], rowCount: 1 }; } }),
+    query: async (sql) => sql.includes('FROM contacts') ? { rows: [row] } : { rows: [] },
+  });
+  const service = new ContactsService(db);
+  await service.recordConsent(ownerA, contactId, {
+    channel: 'whatsapp', eventType: 'granted', source: 'online_signup_form', dateObtained: '2026-12-01',
+    purpose: 'Service notices', evidenceReference: 'form-revision-4', evidenceDescription: 'Checkbox and form submission log',
+  }, '203.0.113.5');
+  await service.recordConsent(ownerA, contactId, { channel: 'whatsapp', eventType: 'withdrawn', source: 'user_request' });
+  const events = calls.filter(({ sql }) => sql.includes('INSERT INTO contact_consent_events'));
+  const current = calls.filter(({ sql }) => sql.includes('INSERT INTO contact_channel_consents'));
+  assert.equal(events.length, 2);
+  assert.equal(events[0].values[1], 'whatsapp');
+  assert.equal(events[0].values[4].reference, 'form-revision-4');
+  assert.equal(events[0].values[4].description, 'Checkbox and form submission log');
+  assert.equal(events[0].values[5], '2026-12-01');
+  assert.equal(events[0].values[6], 'Service notices');
+  assert.equal(events[0].values[7], ownerA);
+  assert.equal(events[0].values[8], '203.0.113.5');
+  assert.equal(current[1].values[2], 'opted_out', 'withdrawal remains authoritative');
+  assert.equal(calls.some(({ sql }) => sql.startsWith('DELETE FROM contact_consent_events')), false);
+});
+
 test('consent event failure prevents current-state update in the transaction callback', async () => {
   const calls = [];
   const db = database({ transaction: async (work) => {

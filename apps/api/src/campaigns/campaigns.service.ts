@@ -7,11 +7,11 @@ import type { CampaignAudienceRuleDto, CampaignChannel, CampaignMessageDto, Save
 
 const allowedChannels = ['sms', 'whatsapp', 'email'] as const;
 const campaignColumns = `id, owner_user_id AS "ownerUserId", name, description, status,
-  composition_brief AS "compositionBrief", risk_held AS "riskHeld", channels, audience_config AS "audienceConfig", audience_evaluated_at AS "audienceEvaluatedAt",
+  composition_brief AS "compositionBrief", risk_held AS "riskHeld", accountability_declaration AS "accountability", channels, audience_config AS "audienceConfig", audience_evaluated_at AS "audienceEvaluatedAt",
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 type CampaignRow = {
   id: string; ownerUserId: string; name: string; description: string | null; compositionBrief: string; status: 'draft';
-  channels: CampaignChannel[]; audienceConfig: CampaignAudienceDto; audienceEvaluatedAt: Date | null; riskHeld: boolean;
+  channels: CampaignChannel[]; audienceConfig: CampaignAudienceDto; audienceEvaluatedAt: Date | null; riskHeld: boolean; accountability: Record<string, unknown>;
   createdAt: Date; updatedAt: Date;
 };
 type AudienceCandidate = {
@@ -185,17 +185,17 @@ export class CampaignsService {
     let campaignId = id;
     if (campaignId) {
       await client.query(
-        `UPDATE campaigns SET name=$3, description=$4, composition_brief=$5, channels=$6, audience_config=$7, risk_held=true,
+        `UPDATE campaigns SET name=$3, description=$4, composition_brief=$5, channels=$6, audience_config=$7, accountability_declaration=$8, risk_held=true,
            audience_evaluated_at=now(), updated_at=now() WHERE id=$1 AND owner_user_id=$2`,
-        [campaignId, ownerUserId, dto.name, dto.description ?? null, dto.compositionBrief ?? '', channels, JSON.stringify(audience)],
+        [campaignId, ownerUserId, dto.name, dto.description ?? null, dto.compositionBrief ?? '', channels, JSON.stringify(audience), JSON.stringify(dto.accountability ?? {})],
       );
       await client.query('DELETE FROM campaign_messages WHERE campaign_id=$1 AND owner_user_id=$2', [campaignId, ownerUserId]);
       await client.query('DELETE FROM campaign_recipients WHERE campaign_id=$1 AND owner_user_id=$2', [campaignId, ownerUserId]);
     } else {
       const inserted = await client.query<{ id: string }>(
-        `INSERT INTO campaigns (owner_user_id, name, description, composition_brief, channels, audience_config, audience_evaluated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,now()) RETURNING id`,
-        [ownerUserId, dto.name, dto.description ?? null, dto.compositionBrief ?? '', channels, JSON.stringify(audience)],
+        `INSERT INTO campaigns (owner_user_id, name, description, composition_brief, channels, audience_config, accountability_declaration, audience_evaluated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,now()) RETURNING id`,
+        [ownerUserId, dto.name, dto.description ?? null, dto.compositionBrief ?? '', channels, JSON.stringify(audience), JSON.stringify(dto.accountability ?? {})],
       );
       campaignId = inserted.rows[0].id;
     }

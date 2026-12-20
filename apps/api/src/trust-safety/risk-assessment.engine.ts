@@ -20,6 +20,11 @@ export type TrustSafetyRuleSet = {
     linkPresent: number;
     attachmentPresent: number;
     multipleLinksOrAttachments: number;
+    missingPurpose: number;
+    missingContactSource: number;
+    missingLawfulBasis: number;
+    evidenceUnavailable: number;
+    inconsistentDeclaration: number;
   };
   thresholds: { additionalVerification: number; manualReview: number; hold: number };
   normalVolumeMultiplier: number;
@@ -40,6 +45,11 @@ export const DEFAULT_TRUST_SAFETY_RULES: TrustSafetyRuleSet = {
     linkPresent: 5,
     attachmentPresent: 5,
     multipleLinksOrAttachments: 5,
+    missingPurpose: 10,
+    missingContactSource: 10,
+    missingLawfulBasis: 15,
+    evidenceUnavailable: 25,
+    inconsistentDeclaration: 25,
   },
   thresholds: { additionalVerification: 25, manualReview: 50, hold: 70 },
   normalVolumeMultiplier: 5,
@@ -63,6 +73,14 @@ export type RiskAssessmentInput = {
   repeatedUnusualOptOutOrComplaintSpikes?: boolean | null;
   payloadMetadata?: { linkCount?: number | null; attachmentCount?: number | null } | null;
   assignedRecipientsMeetConsent?: boolean | null;
+  senderDeclarationConfirmed?: boolean | null;
+  accountability?: {
+    purpose?: string | null;
+    contactSource?: string | null;
+    lawfulBasisExplanation?: string | null;
+    evidenceRetained?: boolean | null;
+    consentEvidenceConsistent?: boolean | null;
+  } | null;
 };
 
 export type RiskAssessmentResult = {
@@ -131,11 +149,21 @@ export function assessCampaignRisk(
   if (attachmentCount > 0) add('campaign_contains_attachment', rules.points.attachmentPresent, 'Campaign payload metadata indicates at least one attachment.');
   if (linkCount + attachmentCount > 1) add('multiple_links_or_attachments', rules.points.multipleLinksOrAttachments, 'Campaign payload metadata indicates multiple links or attachments.');
 
+  const accountability = input.accountability;
+  if (!accountability?.purpose?.trim()) add('campaign_purpose_missing', rules.points.missingPurpose, 'The sender has not supplied a campaign purpose.');
+  if (!accountability?.contactSource?.trim()) add('contact_source_missing', rules.points.missingContactSource, 'The sender has not identified where the contacts originated.');
+  if (!accountability?.lawfulBasisExplanation?.trim()) add('lawful_basis_explanation_missing', rules.points.missingLawfulBasis, 'The sender has not explained the permission or other lawful basis for this campaign.');
+  if (accountability?.evidenceRetained === false) add('sender_reports_evidence_unavailable', rules.points.evidenceUnavailable, 'The sender reports that supporting records are not retained; clarification may be needed.');
+  if (accountability?.consentEvidenceConsistent === false) add('declaration_inconsistent_with_consent_records', rules.points.inconsistentDeclaration, 'The sender’s declaration does not align with available channel consent records.');
+
   if (input.sender.accountStatus === 'suspended') {
     add('sender_account_suspended', 0, 'The sender account is suspended. Campaign activity is restricted.', true);
   }
   if (input.assignedRecipientsMeetConsent === false) {
     add('assigned_recipients_fail_current_eligibility', 0, 'At least one assigned recipient no longer meets current contact, consent, or account availability requirements.', true);
+  }
+  if (input.senderDeclarationConfirmed !== true) {
+    add('sender_declaration_missing', 0, 'The required sender declaration has not been recorded for this campaign version.', true);
   }
 
   const orderedFlags = [...flags.values()];
