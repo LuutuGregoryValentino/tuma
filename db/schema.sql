@@ -181,6 +181,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
 );
 
 CREATE INDEX IF NOT EXISTS campaigns_owner_updated_idx ON campaigns(owner_user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS campaigns_owner_created_idx ON campaigns(owner_user_id, created_at DESC);
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS composition_brief TEXT NOT NULL DEFAULT '' CHECK (length(composition_brief) <= 3000);
 
 CREATE TABLE IF NOT EXISTS campaign_messages (
@@ -353,6 +354,7 @@ ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_message_cont
 ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_message_content_check CHECK (length(btrim(message_content)) BETWEEN 1 AND 100000);
 CREATE INDEX IF NOT EXISTS sms_deliveries_queue_idx ON sms_deliveries(next_attempt_at, queued_at) WHERE status='queued';
 CREATE INDEX IF NOT EXISTS sms_deliveries_campaign_status_idx ON sms_deliveries(owner_user_id, campaign_id, status, queued_at DESC);
+CREATE INDEX IF NOT EXISTS sms_deliveries_owner_queued_at_idx ON sms_deliveries(owner_user_id, queued_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS sms_deliveries_provider_reference_unique ON sms_deliveries(provider, provider_reference) WHERE provider_reference IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS sms_delivery_events (

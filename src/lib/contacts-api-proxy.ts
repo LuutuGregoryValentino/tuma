@@ -57,8 +57,9 @@ export async function forwardContactsApi(request: Request, path: string[] = []) 
     const isCampaignRoute = path[0] === 'campaigns';
     const isListRoute = path[0] === 'contact-lists';
     const isAdminRoute = path[0] === 'admin';
-    const routeRoot = isCampaignRoute ? '/api/v1/campaigns' : isListRoute ? '/api/v1/contact-lists' : isAdminRoute ? '/api/v1/admin' : '/api/v1/contacts';
-    const routePath = isCampaignRoute || isListRoute || isAdminRoute ? path.slice(1) : path;
+    const isReportsRoute = path[0] === 'reports';
+    const routeRoot = isCampaignRoute ? '/api/v1/campaigns' : isListRoute ? '/api/v1/contact-lists' : isAdminRoute ? '/api/v1/admin' : isReportsRoute ? '/api/v1/reports' : '/api/v1/contacts';
+    const routePath = isCampaignRoute || isListRoute || isAdminRoute || isReportsRoute ? path.slice(1) : path;
     const suffix = routePath.length ? `/${routePath.map(encodeURIComponent).join('/')}` : '';
     const target = new URL(`${routeRoot}${suffix}`, getInternalApiUrl());
     target.search = new URL(request.url).search;
@@ -79,6 +80,6 @@ export async function forwardContactsApi(request: Request, path: string[] = []) 
     }
     return new Response(apiResponse.body, { status: apiResponse.status, headers });
   } catch {
-    return NextResponse.json({ message: path[0] === 'campaigns' ? 'The Campaigns service is temporarily unavailable.' : path[0] === 'admin' ? 'The Admin service is temporarily unavailable.' : 'The Contacts service is temporarily unavailable.' }, { status: 502 });
+    return NextResponse.json({ message: path[0] === 'campaigns' ? 'The Campaigns service is temporarily unavailable.' : path[0] === 'reports' ? 'The Reports service is temporarily unavailable.' : path[0] === 'admin' ? 'The Admin service is temporarily unavailable.' : 'The Contacts service is temporarily unavailable.' }, { status: 502 });
   }
 }

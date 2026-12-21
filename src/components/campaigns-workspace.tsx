@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@/components/icons';
 
 type Channel = 'sms' | 'whatsapp' | 'email';
@@ -122,6 +122,7 @@ export function CampaignsWorkspace() {
   const [emailProgress, setEmailProgress] = useState<SmsProgress | null>(null);
   const [dispatchBusy, setDispatchBusy] = useState(false);
   const [progressBusy, setProgressBusy] = useState(false);
+  const openDraftFromReport = useRef<(id: string) => Promise<void>>(async () => {});
 
   useEffect(() => {
     const controller = new AbortController();
@@ -173,13 +174,13 @@ export function CampaignsWorkspace() {
     updateAudience({ contactIds });
   }
 
-  async function loadSupportData() {
+  const loadSupportData = useCallback(async () => {
     const [listResult, fieldResult] = await Promise.all([
       api<Page<ContactList>>('/api/internal/contacts/contact-lists?page=1&limit=100'),
       api<ContactFields>('/api/internal/campaigns/audience-fields'),
     ]);
     setLists(listResult.data); setFields(fieldResult);
-  }
+  }, []);
 
   async function openNew() {
     setError(''); setNotice(''); setForm(blankForm()); setStep(0); setContacts(null); setContactSearchInput(''); setContactSearch(''); setContactPage(1); setRecipientPage(1);
@@ -188,7 +189,7 @@ export function CampaignsWorkspace() {
     try { await loadSupportData(); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load campaign setup data.'); }
   }
 
-  async function openDraft(id: string) {
+  const openDraft = useCallback(async (id: string) => {
     setError(''); setNotice(''); setRiskAssessment(null); setEditorOpen(true); setSaving(true);
     try {
       const [draft] = await Promise.all([api<Draft>(`/api/internal/campaigns/${id}`), loadSupportData()]);
@@ -200,7 +201,16 @@ export function CampaignsWorkspace() {
       setStep(0); setRecipientPage(1);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not open this campaign draft.'); setEditorOpen(false); }
     finally { setSaving(false); }
-  }
+  }, [loadSupportData]);
+
+  useEffect(() => { openDraftFromReport.current = openDraft; }, [openDraft]);
+  useEffect(() => {
+    if (!drafts || loading) return;
+    const campaignId = new URLSearchParams(window.location.search).get('open');
+    if (!campaignId) return;
+    window.history.replaceState(null, '', '/campaigns');
+    void openDraftFromReport.current(campaignId);
+  }, [drafts, loading]);
 
   function payload() {
     return {
