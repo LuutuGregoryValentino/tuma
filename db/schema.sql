@@ -318,10 +318,10 @@ CREATE TABLE IF NOT EXISTS sms_deliveries (
   campaign_id UUID NOT NULL,
   owner_user_id UUID NOT NULL,
   contact_id UUID NOT NULL,
-  channel TEXT NOT NULL DEFAULT 'sms' CHECK (channel = 'sms'),
+  channel TEXT NOT NULL DEFAULT 'sms' CHECK (channel IN ('sms','whatsapp')),
   destination TEXT NOT NULL CHECK (destination ~ '^\+[1-9][0-9]{7,14}$'),
-  message_content TEXT NOT NULL CHECK (length(btrim(message_content)) BETWEEN 1 AND 1600),
-  provider TEXT NOT NULL CHECK (provider IN ('twilio')),
+  message_content TEXT NOT NULL CHECK (length(btrim(message_content)) BETWEEN 1 AND 4096),
+  provider TEXT NOT NULL CHECK (provider IN ('twilio','meta_whatsapp')),
   provider_reference TEXT,
   status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sending','sent','delivered','failed','unknown')),
   attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
@@ -332,10 +332,17 @@ CREATE TABLE IF NOT EXISTS sms_deliveries (
   delivered_at TIMESTAMPTZ,
   failed_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT sms_deliveries_campaign_recipient_unique UNIQUE (campaign_id, contact_id),
+  CONSTRAINT sms_deliveries_campaign_recipient_channel_unique UNIQUE (campaign_id, contact_id, channel),
   CONSTRAINT sms_deliveries_campaign_owner_fk FOREIGN KEY (campaign_id, owner_user_id) REFERENCES campaigns(id, owner_user_id) ON DELETE RESTRICT,
   CONSTRAINT sms_deliveries_recipient_owner_fk FOREIGN KEY (contact_id, owner_user_id) REFERENCES contacts(id, owner_user_id) ON DELETE RESTRICT
 );
+ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_campaign_recipient_unique;
+ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_campaign_recipient_channel_unique;
+ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_channel_check;
+ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_provider_check;
+ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_campaign_recipient_channel_unique UNIQUE (campaign_id, contact_id, channel);
+ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_channel_check CHECK (channel IN ('sms','whatsapp'));
+ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_provider_check CHECK (provider IN ('twilio','meta_whatsapp'));
 CREATE INDEX IF NOT EXISTS sms_deliveries_queue_idx ON sms_deliveries(next_attempt_at, queued_at) WHERE status='queued';
 CREATE INDEX IF NOT EXISTS sms_deliveries_campaign_status_idx ON sms_deliveries(owner_user_id, campaign_id, status, queued_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS sms_deliveries_provider_reference_unique ON sms_deliveries(provider, provider_reference) WHERE provider_reference IS NOT NULL;

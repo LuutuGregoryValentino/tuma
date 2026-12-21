@@ -5,7 +5,7 @@ import { ForbiddenException, ConflictException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { DeliveryController } from '../dist/delivery/delivery.controller.js';
 import { DeliveryService, deliveryFailureDisposition, shouldAdvanceDeliveryStatus, smsExclusionReasons } from '../dist/delivery/delivery.service.js';
-import { TwilioSmsProvider, verifyTwilioSignature } from '../dist/delivery/sms-provider.js';
+import { MetaWhatsAppProvider, TwilioSmsProvider, verifyMetaWebhookSignature, verifyTwilioSignature } from '../dist/delivery/sms-provider.js';
 
 const id = '10000000-0000-4000-8000-000000000001';
 
@@ -87,4 +87,47 @@ test('Twilio adapter maps explicit throttling to retry and ambiguous outages or 
     await assert.rejects(provider.send({ destination: '+256700123456', content: 'hello', deliveryId: id }), (error) => error.kind === 'unknown');
   });
   globalThis.fetch = originalFetch;
+});
+
+test('Meta WhatsApp adapter formats text requests and validates accepted message references', async (t) => {
+  process.env.DATABASE_URL ??= 'postgresql://example:example@localhost/example';
+  process.env.INTERNAL_ASSERTION_PUBLIC_KEY ??= 'test';
+  process.env.META_WHATSAPP_ACCESS_TOKEN = 'test-token';
+  process.env.META_WHATSAPP_PHONE_NUMBER_ID = '12345678901';
+  process.env.META_WHATSAPP_API_VERSION = 'v27.0';
+  const originalFetch = globalThis.fetch;
+  const provider = new MetaWhatsAppProvider();
+  await t.test('posts text only with credentials in the authorization header', async () => {
+    globalThis.fetch = async (url, options) => {
+      assert.match(url, /v27\.0\/12345678901\/messages$/);
+      assert.equal(options.headers.authorization, 'Bearer test-token');
+      const body = JSON.parse(options.body);
+      assert.equal(body.type, 'text'); assert.equal(body.text.body, 'Hello'); assert.equal(body.to, '256700123456');
+      return Response.json({ messages: [{ id: 'wamid.test123', message_status: 'accepted' }] });
+    };
+    assert.deepEqual(await provider.send({ destination: '+256700123456', content: 'Hello', deliveryId: id }), { providerReference: 'wamid.test123', status: 'sending' });
+  });
+  await t.test('provider rejection is permanent and an outage is unknown', async () => {
+    globalThis.fetch = async () => new Response('', { status: 400 });
+    await assert.rejects(provider.send({ destination: '+256700123456', content: 'Hello', deliveryId: id }), (error) => error.kind === 'permanent');
+    globalThis.fetch = async () => new Response('', { status: 503 });
+    await assert.rejects(provider.send({ destination: '+256700123456', content: 'Hello', deliveryId: id }), (error) => error.kind === 'unknown');
+  });
+  globalThis.fetch = originalFetch;
+});
+
+test('Meta webhook signature authenticates the exact raw body', () => {
+  const body = Buffer.from('{"entry":[]}');
+  const signature = `sha256=${createHmac('sha256', 'app-secret').update(body).digest('hex')}`;
+  assert.equal(verifyMetaWebhookSignature('app-secret', body, signature), true);
+  assert.equal(verifyMetaWebhookSignature('app-secret', Buffer.from('{"entry":[1]}'), signature), false);
+  assert.equal(verifyMetaWebhookSignature('wrong-secret', body, signature), false);
+});
+
+test('Meta webhook event insertion deduplicates repeated status notifications', async () => {
+  const client = { query: async (sql) => sql.startsWith('SELECT id,status FROM sms_deliveries')
+    ? { rows: [{ id, status: 'sent' }], rowCount: 1 }
+    : { rows: [], rowCount: 0 } };
+  const service = new DeliveryService({ transaction: async (work) => work(client) }, {}, {}, {});
+  assert.deepEqual(await service.acceptMetaStatus('wamid.example', 'delivered', '1797800000'), { accepted: true, duplicate: true });
 });

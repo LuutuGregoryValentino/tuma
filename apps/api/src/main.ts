@@ -7,7 +7,7 @@ import { resolveCorsOrigins } from './common/cors';
 
 async function bootstrap() {
   const env = getApiEnv();
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   app.setGlobalPrefix('api/v1');
   const allowedOrigins = resolveCorsOrigins(env.CORS_ORIGIN, process.env.NODE_ENV);
   app.enableCors({

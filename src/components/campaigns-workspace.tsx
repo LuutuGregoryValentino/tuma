@@ -105,6 +105,8 @@ export function CampaignsWorkspace() {
   const [assessmentBusy, setAssessmentBusy] = useState(false);
   const [smsPreview, setSmsPreview] = useState<SmsPreview | null>(null);
   const [smsProgress, setSmsProgress] = useState<SmsProgress | null>(null);
+  const [whatsappPreview, setWhatsappPreview] = useState<SmsPreview | null>(null);
+  const [whatsappProgress, setWhatsappProgress] = useState<SmsProgress | null>(null);
   const [dispatchBusy, setDispatchBusy] = useState(false);
   const [progressBusy, setProgressBusy] = useState(false);
 
@@ -134,11 +136,13 @@ export function CampaignsWorkspace() {
     void Promise.all([
       api<SmsPreview>(`/api/internal/campaigns/${form.id}/sms/preview`),
       api<SmsProgress>(`/api/internal/campaigns/${form.id}/sms/progress`),
+      form.channels.includes('whatsapp') ? api<SmsPreview>(`/api/internal/campaigns/${form.id}/sms/whatsapp/preview`) : Promise.resolve(null),
+      form.channels.includes('whatsapp') ? api<SmsProgress>(`/api/internal/campaigns/${form.id}/sms/whatsapp/progress`) : Promise.resolve(null),
       api<{ assessment: RiskAssessment | null; campaignHeld: boolean }>(`/api/internal/campaigns/${form.id}/risk-assessments/latest`),
-    ]).then(([preview, progress, latest]) => { if (active) { setSmsPreview(preview); setSmsProgress(progress); if (latest.assessment) setRiskAssessment({ ...latest.assessment, isCurrent: latest.assessment.isCurrent }); } })
+    ]).then(([preview, progress, waPreview, waProgress, latest]) => { if (active) { setSmsPreview(preview); setSmsProgress(progress); setWhatsappPreview(waPreview); setWhatsappProgress(waProgress); if (latest.assessment) setRiskAssessment({ ...latest.assessment, isCurrent: latest.assessment.isCurrent }); } })
       .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : 'Could not load SMS delivery review.'); });
     return () => { active = false; };
-  }, [editorOpen, step, form.id, reloadKey]);
+  }, [editorOpen, step, form.id, form.channels, reloadKey]);
 
   const audiencePages = Math.max(1, Math.ceil(form.recipients.length / 25));
   const displayedRecipients = useMemo(() => form.recipients.slice((recipientPage - 1) * 25, recipientPage * 25), [form.recipients, recipientPage]);
@@ -284,13 +288,8 @@ export function CampaignsWorkspace() {
       });
       const assessment = await api<RiskAssessment>(`/api/internal/campaigns/${saved.id}/risk-assessments`, { method: 'POST' });
       setRiskAssessment({ ...assessment, isCurrent: true });
-      if (saved.channels.includes('sms')) {
-        const [preview, progress] = await Promise.all([
-          api<SmsPreview>(`/api/internal/campaigns/${saved.id}/sms/preview`),
-          api<SmsProgress>(`/api/internal/campaigns/${saved.id}/sms/progress`),
-        ]);
-        setSmsPreview(preview); setSmsProgress(progress);
-      }
+      if (saved.channels.includes('sms')) { const [preview, progress] = await Promise.all([api<SmsPreview>(`/api/internal/campaigns/${saved.id}/sms/preview`), api<SmsProgress>(`/api/internal/campaigns/${saved.id}/sms/progress`)]); setSmsPreview(preview); setSmsProgress(progress); }
+      if (saved.channels.includes('whatsapp')) { const [preview, progress] = await Promise.all([api<SmsPreview>(`/api/internal/campaigns/${saved.id}/sms/whatsapp/preview`), api<SmsProgress>(`/api/internal/campaigns/${saved.id}/sms/whatsapp/progress`)]); setWhatsappPreview(preview); setWhatsappProgress(progress); }
       setNotice('Sender declaration recorded and campaign assessed. This does not send messages or establish consent for any contact.');
     } catch (cause) {
       setError(cause instanceof Error ? `Review could not be completed: ${cause.message}` : 'Review could not be completed.');
@@ -306,6 +305,18 @@ export function CampaignsWorkspace() {
       const progress = await api<SmsProgress>(`/api/internal/campaigns/${form.id}/sms/progress`);
       setSmsProgress(progress); setNotice(`${result.queued} SMS message(s) queued. Delivery is asynchronous; queued does not mean sent or delivered.`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'SMS dispatch could not be queued.'); }
+    finally { setDispatchBusy(false); }
+  }
+
+  async function dispatchWhatsApp() {
+    if (!form.id || !whatsappPreview) return;
+    if (!window.confirm(`Queue ${whatsappPreview.estimatedMessageCount} WhatsApp message(s) for delivery? This action cannot be undone.`)) return;
+    setDispatchBusy(true); setError('');
+    try {
+      const result = await api<{ queued: number }>(`/api/internal/campaigns/${form.id}/sms/whatsapp/dispatch`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmed: true }) });
+      setWhatsappProgress(await api<SmsProgress>(`/api/internal/campaigns/${form.id}/sms/whatsapp/progress`));
+      setNotice(`${result.queued} WhatsApp message(s) queued. Delivery is asynchronous.`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'WhatsApp dispatch could not be queued.'); }
     finally { setDispatchBusy(false); }
   }
 
@@ -428,6 +439,7 @@ export function CampaignsWorkspace() {
           {form.channels.includes('sms') && <section className="rounded-2xl border border-[var(--border)] p-5" aria-label="SMS delivery review"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wide text-[var(--brand-teal)]">SMS dispatch</p><h4 className="mt-1 text-lg font-semibold text-[var(--brand-navy)]">Delivery eligibility and progress</h4><p className="mt-1 text-sm text-[var(--text-secondary)]">Eligibility is rechecked on the server at queue time. A queued message is not proof of provider acceptance or delivery.</p></div><button className="primary-button" disabled={dispatchBusy || !form.id || !smsPreview?.estimatedMessageCount || !smsPreview.messageValid || !smsPreview.channelEnabled || !riskAssessment?.isCurrent || riskAssessment.recommendedAction !== 'allow' || riskAssessment.isHeld} onClick={() => void dispatchSms()}>{dispatchBusy ? 'Queueing…' : `Confirm and queue ${smsPreview?.estimatedMessageCount ?? 0} SMS`}</button></div>
             {!smsPreview ? <p className="mt-4 rounded-xl bg-[var(--surface-page)] p-3 text-sm text-[var(--text-secondary)]">Loading current SMS eligibility…</p> : <><div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4"><Stat label="Eligible now" value={smsPreview.estimatedMessageCount} /><Stat label="Excluded" value={smsPreview.excluded.length} /><Stat label="Message characters" value={form.messages.sms.content.trim().length} /><Stat label="Queued or processed" value={smsProgress?.deliveries.length ?? 0} /></div>{!smsPreview.messageValid && <p className="mt-3 text-sm text-[var(--status-error)]">SMS text is required and must be 1,600 characters or fewer.</p>}<div className="mt-4"><h5 className="text-sm font-semibold">Eligible SMS recipients (destination masked)</h5>{smsPreview.eligible.length ? <ul className="mt-2 max-h-36 space-y-1 overflow-auto">{smsPreview.eligible.slice(0, 100).map((row) => <li key={row.contactId} className="rounded-lg bg-[var(--surface-page)] px-3 py-2 text-xs"><strong>{row.name}</strong><span className="ml-2 text-[var(--text-secondary)]">{row.destination ?? 'No destination'}</span></li>)}</ul> : <p className="mt-2 text-sm text-[var(--text-secondary)]">No currently assigned SMS recipients are eligible.</p>}</div><div className="mt-4"><h5 className="text-sm font-semibold">Excluded recipients and reasons</h5>{smsPreview.excluded.length ? <ul className="mt-2 max-h-44 space-y-2 overflow-auto">{smsPreview.excluded.slice(0, 100).map((row) => <li key={row.contactId} className="rounded-lg bg-[var(--surface-page)] p-3 text-xs"><span className="font-medium">{row.name}</span><span className="text-[var(--text-secondary)]"> · {row.destination ?? 'No destination'} · {row.reasons.join('; ')}</span></li>)}</ul> : <p className="mt-2 text-sm text-[var(--text-secondary)]">No currently assigned SMS recipients are excluded.</p>}</div><div className="mt-4"><div className="flex items-center justify-between"><h5 className="text-sm font-semibold">Delivery status</h5><button type="button" className="secondary-button px-3 py-1.5 text-xs" disabled={progressBusy} onClick={() => void refreshSmsProgress()}>{progressBusy ? 'Refreshing…' : 'Refresh progress'}</button></div>{smsProgress?.deliveries.length ? <div className="mt-2 flex flex-wrap gap-2">{Object.entries(smsProgress.counts).map(([status, count]) => <span key={status} className="rounded-full bg-[var(--surface-muted)] px-3 py-1 text-xs font-semibold">{status}: {count}</span>)}</div> : <p className="mt-2 text-sm text-[var(--text-secondary)]">No SMS delivery jobs have been queued.</p>}</div></>}
           </section>}
+          {form.channels.includes('whatsapp') && <section className="rounded-2xl border border-[var(--border)] p-5" aria-label="WhatsApp delivery review"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wide text-[var(--brand-teal)]">WhatsApp dispatch</p><h4 className="mt-1 text-lg font-semibold text-[var(--brand-navy)]">Delivery eligibility and progress</h4><p className="mt-1 text-sm text-[var(--text-secondary)]">WhatsApp consent is checked separately from SMS consent.</p></div><button className="primary-button" disabled={dispatchBusy || !form.id || !whatsappPreview?.estimatedMessageCount || !whatsappPreview.messageValid || !whatsappPreview.channelEnabled || !riskAssessment?.isCurrent || riskAssessment.recommendedAction !== 'allow' || riskAssessment.isHeld} onClick={() => void dispatchWhatsApp()}>{dispatchBusy ? 'Queueing…' : `Confirm and queue ${whatsappPreview?.estimatedMessageCount ?? 0} WhatsApp`}</button></div>{!whatsappPreview ? <p className="mt-4 text-sm text-[var(--text-secondary)]">Loading current WhatsApp eligibility…</p> : <><div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3"><Stat label="Eligible" value={whatsappPreview.estimatedMessageCount} /><Stat label="Excluded" value={whatsappPreview.excluded.length} /><Stat label="Queued or processed" value={whatsappProgress?.deliveries.length ?? 0} /></div><div className="mt-3 max-h-40 space-y-1 overflow-auto text-xs">{whatsappPreview.eligible.slice(0, 100).map((row) => <p key={row.contactId} className="rounded bg-[var(--surface-page)] p-2"><strong>{row.name}</strong> · {row.destination}</p>)}{whatsappPreview.excluded.slice(0, 100).map((row) => <p key={row.contactId} className="rounded bg-[var(--surface-page)] p-2"><strong>{row.name}</strong> · {row.destination ?? 'No destination'} · {row.reasons.join('; ')}</p>)}</div><div className="mt-3 flex flex-wrap gap-2">{Object.entries(whatsappProgress?.counts ?? {}).map(([status, count]) => <span key={status} className="rounded-full bg-[var(--surface-muted)] px-3 py-1 text-xs">{status}: {count}</span>)}</div></>}</section>}
           {riskAssessment && <TrustSafetyReview assessment={riskAssessment} />}
         </div>}
       </main>

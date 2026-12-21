@@ -34,6 +34,11 @@ const schema = z.object({
   TWILIO_FROM: z.preprocess(optionalText, z.string().regex(/^(?:\+[1-9]\d{7,14}|[A-Za-z][A-Za-z0-9 ]{1,10})$/).optional()),
   TWILIO_MESSAGING_SERVICE_SID: z.preprocess(optionalText, z.string().regex(/^MG[a-fA-F0-9]{32}$/).optional()),
   SMS_STATUS_CALLBACK_URL: z.preprocess(optionalText, z.string().url().refine((value) => new URL(value).protocol === 'https:', 'SMS status callback URL must use HTTPS.').optional()),
+  META_WHATSAPP_ACCESS_TOKEN: z.preprocess(optionalText, z.string().min(1).optional()),
+  META_WHATSAPP_PHONE_NUMBER_ID: z.preprocess(optionalText, z.string().regex(/^\d{5,30}$/).optional()),
+  META_WHATSAPP_API_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v25.0'),
+  META_WHATSAPP_VERIFY_TOKEN: z.preprocess(optionalText, z.string().min(16).optional()),
+  META_WHATSAPP_APP_SECRET: z.preprocess(optionalText, z.string().min(1).optional()),
 });
 
 export function getApiEnv() {
@@ -52,5 +57,10 @@ export function getApiEnv() {
     TWILIO_FROM: process.env.TWILIO_FROM,
     TWILIO_MESSAGING_SERVICE_SID: process.env.TWILIO_MESSAGING_SERVICE_SID,
     SMS_STATUS_CALLBACK_URL: process.env.SMS_STATUS_CALLBACK_URL,
+    META_WHATSAPP_ACCESS_TOKEN: process.env.META_WHATSAPP_ACCESS_TOKEN,
+    META_WHATSAPP_PHONE_NUMBER_ID: process.env.META_WHATSAPP_PHONE_NUMBER_ID,
+    META_WHATSAPP_API_VERSION: process.env.META_WHATSAPP_API_VERSION,
+    META_WHATSAPP_VERIFY_TOKEN: process.env.META_WHATSAPP_VERIFY_TOKEN,
+    META_WHATSAPP_APP_SECRET: process.env.META_WHATSAPP_APP_SECRET,
   });
 }
