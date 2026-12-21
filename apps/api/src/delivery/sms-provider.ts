@@ -3,10 +3,10 @@ import { getApiEnv } from '../common/env';
 
 export type SmsSendRequest = { destination: string; content: string; deliveryId: string };
 export type SmsSendResult = { providerReference: string; status: 'sending' | 'sent' | 'delivered' | 'failed' };
-export type SmsProviderError = Error & { kind: 'transient' | 'permanent' | 'unknown'; safeCode: string };
+export type SmsProviderError = Error & { kind: 'transient' | 'permanent' | 'unknown' | 'quota_exhausted'; safeCode: string };
 export interface SmsProvider { send(request: SmsSendRequest): Promise<SmsSendResult> }
 export const SMS_PROVIDER = Symbol('SMS_PROVIDER');
-export type DeliveryChannel = 'sms' | 'whatsapp';
+export type DeliveryChannel = 'sms' | 'whatsapp' | 'email';
 export type ChannelProvider = { channel: DeliveryChannel; send(request: SmsSendRequest): Promise<SmsSendResult> };
 
 function providerError(kind: SmsProviderError['kind'], safeCode: string): SmsProviderError {

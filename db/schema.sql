@@ -318,12 +318,13 @@ CREATE TABLE IF NOT EXISTS sms_deliveries (
   campaign_id UUID NOT NULL,
   owner_user_id UUID NOT NULL,
   contact_id UUID NOT NULL,
-  channel TEXT NOT NULL DEFAULT 'sms' CHECK (channel IN ('sms','whatsapp')),
-  destination TEXT NOT NULL CHECK (destination ~ '^\+[1-9][0-9]{7,14}$'),
-  message_content TEXT NOT NULL CHECK (length(btrim(message_content)) BETWEEN 1 AND 4096),
-  provider TEXT NOT NULL CHECK (provider IN ('twilio','meta_whatsapp')),
+  channel TEXT NOT NULL DEFAULT 'sms' CHECK (channel IN ('sms','whatsapp','email')),
+  destination TEXT NOT NULL CHECK ((channel='email' AND destination ~* '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$') OR (channel<>'email' AND destination ~ '^\+[1-9][0-9]{7,14}$')),
+  subject TEXT,
+  message_content TEXT NOT NULL CHECK (length(btrim(message_content)) BETWEEN 1 AND 100000),
+  provider TEXT NOT NULL CHECK (provider IN ('twilio','meta_whatsapp','brevo','smtp2go')),
   provider_reference TEXT,
-  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sending','sent','delivered','failed','unknown')),
+  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sending','sent','delivered','failed','unknown','quota_exhausted')),
   attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
   next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   queued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -340,9 +341,16 @@ ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_campaign_rec
 ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_campaign_recipient_channel_unique;
 ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_channel_check;
 ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_provider_check;
+ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_destination_check;
 ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_campaign_recipient_channel_unique UNIQUE (campaign_id, contact_id, channel);
-ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_channel_check CHECK (channel IN ('sms','whatsapp'));
-ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_provider_check CHECK (provider IN ('twilio','meta_whatsapp'));
+ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_channel_check CHECK (channel IN ('sms','whatsapp','email'));
+ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_provider_check CHECK (provider IN ('twilio','meta_whatsapp','brevo','smtp2go'));
+ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_destination_check CHECK ((channel='email' AND destination ~* '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$') OR (channel<>'email' AND destination ~ '^\+[1-9][0-9]{7,14}$'));
+ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_status_check;
+ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_status_check CHECK (status IN ('queued','sending','sent','delivered','failed','unknown','quota_exhausted'));
+ALTER TABLE sms_deliveries ADD COLUMN IF NOT EXISTS subject TEXT;
+ALTER TABLE sms_deliveries DROP CONSTRAINT IF EXISTS sms_deliveries_message_content_check;
+ALTER TABLE sms_deliveries ADD CONSTRAINT sms_deliveries_message_content_check CHECK (length(btrim(message_content)) BETWEEN 1 AND 100000);
 CREATE INDEX IF NOT EXISTS sms_deliveries_queue_idx ON sms_deliveries(next_attempt_at, queued_at) WHERE status='queued';
 CREATE INDEX IF NOT EXISTS sms_deliveries_campaign_status_idx ON sms_deliveries(owner_user_id, campaign_id, status, queued_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS sms_deliveries_provider_reference_unique ON sms_deliveries(provider, provider_reference) WHERE provider_reference IS NOT NULL;
@@ -350,7 +358,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS sms_deliveries_provider_reference_unique ON sm
 CREATE TABLE IF NOT EXISTS sms_delivery_events (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   delivery_id UUID NOT NULL REFERENCES sms_deliveries(id) ON DELETE CASCADE,
-  event_type TEXT NOT NULL CHECK (event_type IN ('queued','sending','sent','delivered','failed','unknown','retry_scheduled')),
+  event_type TEXT NOT NULL CHECK (event_type IN ('queued','sending','sent','delivered','failed','unknown','retry_scheduled','quota_exhausted','provider_fallback')),
   provider_event_key TEXT,
   safe_detail TEXT CHECK (safe_detail IS NULL OR length(safe_detail) <= 500),
   occurred_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -358,3 +366,30 @@ CREATE TABLE IF NOT EXISTS sms_delivery_events (
 CREATE UNIQUE INDEX IF NOT EXISTS sms_delivery_events_provider_unique
   ON sms_delivery_events(delivery_id, provider_event_key) WHERE provider_event_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sms_delivery_events_history_idx ON sms_delivery_events(delivery_id, occurred_at, id);
+ALTER TABLE sms_delivery_events DROP CONSTRAINT IF EXISTS sms_delivery_events_event_type_check;
+ALTER TABLE sms_delivery_events ADD CONSTRAINT sms_delivery_events_event_type_check CHECK (event_type IN ('queued','sending','sent','delivered','failed','unknown','retry_scheduled','quota_exhausted','provider_fallback'));
+
+CREATE TABLE IF NOT EXISTS delivery_quota_counters (
+  provider TEXT NOT NULL CHECK (provider IN ('brevo','smtp2go')),
+  period_kind TEXT NOT NULL CHECK (period_kind IN ('day','hour','month')),
+  period_start TIMESTAMPTZ NOT NULL,
+  period_end TIMESTAMPTZ NOT NULL,
+  quota_limit INTEGER NOT NULL CHECK (quota_limit > 0),
+  submitted_count INTEGER NOT NULL DEFAULT 0 CHECK (submitted_count >= 0),
+  reserved_count INTEGER NOT NULL DEFAULT 0 CHECK (reserved_count >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (provider, period_kind, period_start)
+);
+CREATE TABLE IF NOT EXISTS delivery_quota_reservations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  delivery_id UUID NOT NULL REFERENCES sms_deliveries(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL CHECK (provider IN ('brevo','smtp2go')),
+  period_kind TEXT NOT NULL CHECK (period_kind IN ('day','hour','month')),
+  period_start TIMESTAMPTZ NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('reserved','submitted','released','uncertain')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (provider, period_kind, period_start) REFERENCES delivery_quota_counters(provider,period_kind,period_start) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS delivery_quota_reservations_lookup_idx ON delivery_quota_reservations(provider,period_kind,period_start,state);
+CREATE UNIQUE INDEX IF NOT EXISTS delivery_quota_reservations_delivery_period_unique
+  ON delivery_quota_reservations(delivery_id,provider,period_kind,period_start);

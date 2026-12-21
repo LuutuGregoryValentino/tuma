@@ -39,6 +39,17 @@ const schema = z.object({
   META_WHATSAPP_API_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v25.0'),
   META_WHATSAPP_VERIFY_TOKEN: z.preprocess(optionalText, z.string().min(16).optional()),
   META_WHATSAPP_APP_SECRET: z.preprocess(optionalText, z.string().min(1).optional()),
+  BREVO_API_KEY: z.preprocess(optionalText, z.string().min(1).optional()),
+  SMTP2GO_API_KEY: z.preprocess(optionalText, z.string().min(1).optional()),
+  EMAIL_WEBHOOK_SECRET: z.preprocess(optionalText, z.string().min(32).optional()),
+  EMAIL_FROM_NAME: z.preprocess(optionalText, z.string().min(1).max(100).optional()),
+  EMAIL_FROM_ADDRESS: z.preprocess(optionalText, z.string().email().optional()),
+  BREVO_DAILY_LIMIT: z.coerce.number().int().positive().default(300),
+  SMTP2GO_DAILY_LIMIT: z.coerce.number().int().positive().default(200),
+  SMTP2GO_MONTHLY_LIMIT: z.coerce.number().int().positive().default(1000),
+  SMTP2GO_HOURLY_LIMIT: z.preprocess(optionalText, z.coerce.number().int().positive().optional()),
+  SMTP2GO_SENDER_DOMAIN_VERIFIED: z.enum(['true','false']).default('false'),
+  DELIVERY_QUOTA_TIMEZONE: z.string().refine((value) => { try { new Intl.DateTimeFormat('en', { timeZone: value }); return true; } catch { return false; } }, 'Must be a valid IANA timezone.').default('UTC'),
 });
 
 export function getApiEnv() {
@@ -62,5 +73,16 @@ export function getApiEnv() {
     META_WHATSAPP_API_VERSION: process.env.META_WHATSAPP_API_VERSION,
     META_WHATSAPP_VERIFY_TOKEN: process.env.META_WHATSAPP_VERIFY_TOKEN,
     META_WHATSAPP_APP_SECRET: process.env.META_WHATSAPP_APP_SECRET,
+    BREVO_API_KEY: process.env.BREVO_API_KEY,
+    SMTP2GO_API_KEY: process.env.SMTP2GO_API_KEY,
+    EMAIL_WEBHOOK_SECRET: process.env.EMAIL_WEBHOOK_SECRET,
+    EMAIL_FROM_NAME: process.env.EMAIL_FROM_NAME,
+    EMAIL_FROM_ADDRESS: process.env.EMAIL_FROM_ADDRESS,
+    BREVO_DAILY_LIMIT: process.env.BREVO_DAILY_LIMIT,
+    SMTP2GO_DAILY_LIMIT: process.env.SMTP2GO_DAILY_LIMIT,
+    SMTP2GO_MONTHLY_LIMIT: process.env.SMTP2GO_MONTHLY_LIMIT,
+    SMTP2GO_HOURLY_LIMIT: process.env.SMTP2GO_HOURLY_LIMIT,
+    SMTP2GO_SENDER_DOMAIN_VERIFIED: process.env.SMTP2GO_SENDER_DOMAIN_VERIFIED,
+    DELIVERY_QUOTA_TIMEZONE: process.env.DELIVERY_QUOTA_TIMEZONE,
   });
 }

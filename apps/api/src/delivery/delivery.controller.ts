@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query, Req, UseGuards, ForbiddenException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import type { IncomingMessage } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import { IsBoolean } from 'class-validator';
 import { AuthenticationGuard } from '../auth/authentication.guard';
 import { CurrentUser } from '../auth/auth.controller';
@@ -20,6 +21,9 @@ export class DeliveryController {
   @Get('whatsapp/preview') previewWhatsApp(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string) { return this.delivery.preview(user.id, id, 'whatsapp'); }
   @Post('whatsapp/dispatch') dispatchWhatsApp(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string, @Body() body: DispatchConfirmationDto) { return this.delivery.dispatch(user.id, id, body.confirmed, 'whatsapp'); }
   @Get('whatsapp/progress') progressWhatsApp(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string) { return this.delivery.progress(user.id, id, 'whatsapp'); }
+  @Get('email/preview') previewEmail(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string) { return this.delivery.preview(user.id, id, 'email'); }
+  @Post('email/dispatch') dispatchEmail(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string, @Body() body: DispatchConfirmationDto) { return this.delivery.dispatch(user.id, id, body.confirmed, 'email'); }
+  @Get('email/progress') progressEmail(@CurrentUser() user: AuthenticatedRequest['user'], @Param('id', ParseUUIDPipe) id: string) { return this.delivery.progress(user.id, id, 'email'); }
 }
 
 @Controller('webhooks/meta/whatsapp')
@@ -46,6 +50,25 @@ export class MetaWhatsAppWebhookController {
       results.push(await this.delivery.acceptMetaStatus(item.id, item.status, item.timestamp, errorCode === undefined ? undefined : String(errorCode)));
     }
     return { accepted: true, processed: results.length };
+  }
+}
+
+@Controller('webhooks/email')
+export class EmailWebhookController {
+  constructor(private readonly delivery: DeliveryService) {}
+  @Post(':provider')
+  async status(@Param('provider') provider: string, @Headers('x-tuma-webhook-secret') secret: string, @Headers('authorization') authorization: string, @Body() body: Record<string, unknown>) {
+    const expected = getApiEnv().EMAIL_WEBHOOK_SECRET;
+    const provided = secret || (authorization?.startsWith('Bearer ') ? authorization.slice(7) : '');
+    const given = Buffer.from(provided ?? ''); const wanted = Buffer.from(expected ?? '');
+    if (!expected || given.length !== wanted.length || !timingSafeEqual(given, wanted)) throw new ForbiddenException('Invalid email webhook credentials.');
+    if (!['brevo','smtp2go'].includes(provider)) throw new UnauthorizedException('Email provider is invalid.');
+    const reference = String(body['message-id'] ?? body.message_id ?? body.email_id ?? '');
+    const raw = String(body.event ?? body.type ?? '');
+    const timestamp = String(body.ts_event ?? body.timestamp ?? body.date ?? Date.now());
+    const status = ['delivered'].includes(raw.toLowerCase()) ? 'delivered' : ['processed','sent'].includes(raw.toLowerCase()) ? 'sent' : ['bounce','hardbounce','softbounce','blocked','invalid','reject'].includes(raw.toLowerCase()) ? 'failed' : '';
+    if (!reference || !status) return { accepted: true, ignored: true };
+    return this.delivery.acceptEmailStatus(provider as 'brevo' | 'smtp2go', reference, status, timestamp);
   }
 }
 
