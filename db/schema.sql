@@ -262,3 +262,52 @@ CREATE TABLE IF NOT EXISTS campaign_sender_declarations (
 CREATE INDEX IF NOT EXISTS campaign_sender_declarations_history_idx
   ON campaign_sender_declarations(owner_user_id, campaign_id, recorded_at DESC, id DESC);
 ALTER TABLE campaign_risk_assessments ADD COLUMN IF NOT EXISTS sender_declaration_id UUID REFERENCES campaign_sender_declarations(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS abuse_reports (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  campaign_id UUID NOT NULL,
+  sender_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel TEXT NOT NULL CHECK (channel IN ('sms','whatsapp','email')),
+  category TEXT NOT NULL CHECK (category IN ('unsolicited_messaging','misleading_content','harassment','impersonation','other')),
+  description TEXT CHECK (description IS NULL OR length(description) <= 2000),
+  reporter_contact_id UUID REFERENCES contacts(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','investigating','resolved','dismissed')),
+  decision TEXT CHECK (decision IS NULL OR decision IN ('confirmed','not_substantiated','inconclusive')),
+  investigation_notes TEXT CHECK (investigation_notes IS NULL OR length(investigation_notes) <= 4000),
+  reviewed_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  reviewed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT abuse_reports_campaign_fk FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS abuse_reports_reporter_campaign_unique
+  ON abuse_reports(campaign_id, reporter_contact_id) WHERE reporter_contact_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS abuse_reports_sender_status_created_idx
+  ON abuse_reports(sender_user_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS abuse_reports_status_created_idx
+  ON abuse_reports(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS contact_channel_suppressions (
+  contact_id UUID NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  channel TEXT NOT NULL CHECK (channel IN ('sms','whatsapp','email')),
+  source TEXT NOT NULL CHECK (source IN ('recipient_request','admin')),
+  abuse_report_id UUID REFERENCES abuse_reports(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (contact_id, channel)
+);
+
+CREATE TABLE IF NOT EXISTS trust_safety_sender_review_flags (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  sender_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  report_id UUID REFERENCES abuse_reports(id) ON DELETE SET NULL,
+  created_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  reason TEXT NOT NULL CHECK (length(btrim(reason)) BETWEEN 1 AND 1000),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','cleared')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  cleared_at TIMESTAMPTZ,
+  cleared_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS trust_safety_sender_report_flag_unique
+  ON trust_safety_sender_review_flags(sender_user_id, report_id) WHERE report_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS trust_safety_sender_flags_status_idx
+  ON trust_safety_sender_review_flags(sender_user_id, status, created_at DESC);

@@ -13,7 +13,7 @@ const campaignId = '00000000-0000-4000-8000-000000000031';
 const contact = (id, values = {}) => ({
   id, firstName: 'Amina', lastName: 'Nabirye', phone: '0772123456', email: 'amina@example.com',
   normalizedPhone: '+256772123456', normalizedEmail: 'amina@example.com', customFields: { region: 'Kampala' },
-  consents: { sms: 'opted_in', whatsapp: 'unknown', email: 'opted_in' }, ...values,
+  consents: { sms: 'opted_in', whatsapp: 'unknown', email: 'opted_in' }, suppressions: {}, ...values,
 });
 
 class CampaignDatabase {
@@ -166,6 +166,20 @@ test('manual allocation refuses a requested channel when consent is unknown or d
   assert.deepEqual(result[0].eligibleChannels, ['email']);
   assert.deepEqual(result[0].assignedChannels, []);
   assert.deepEqual(result[0].channelReasons.sms, ['sms consent is unknown.']);
+});
+
+test('channel suppressions exclude recipients without changing their consent state', () => {
+  const result = allocateCampaignRecipients([
+    contact(contactOne, {
+      consents: { sms: 'opted_in', email: 'opted_out' },
+      suppressions: { sms: true, email: true },
+    }),
+  ], ['sms', 'email'], { mode: 'manual', distribution: 'all_channels' });
+  assert.deepEqual(result[0].eligibleChannels, []);
+  assert.deepEqual(result[0].assignedChannels, []);
+  assert.ok(result[0].channelReasons.sms.includes('sms is suppressed for this recipient.'));
+  assert.ok(result[0].channelReasons.email.includes('email is suppressed for this recipient.'));
+  assert.ok(result[0].channelReasons.email.includes('email consent was withdrawn.'));
 });
 
 test('list-based audiences enforce list ownership and deduplicate a contact selected by multiple lists', async () => {

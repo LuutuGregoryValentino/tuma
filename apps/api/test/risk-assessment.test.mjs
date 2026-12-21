@@ -100,6 +100,23 @@ test('uses configurable rule points and the four action thresholds', () => {
   assert.equal(scoreWithYoungAccount(70).recommendedAction, 'hold_pending_investigation');
 });
 
+test('only confirmed abuse findings and active review flags contribute explainable risk points', () => {
+  const unverified = assessCampaignRisk(baseInput());
+  assert.equal(unverified.flags.some((flag) => flag.code === 'confirmed_abuse_findings'), false);
+
+  const result = assessCampaignRisk(baseInput({ confirmedAbuseFindingCount: 2, senderReviewFlagCount: 1 }), {
+    ...DEFAULT_TRUST_SAFETY_RULES,
+    points: {
+      ...DEFAULT_TRUST_SAFETY_RULES.points,
+      confirmedAbuseFinding: 12,
+      senderReviewFlag: 8,
+    },
+  });
+  assert.equal(result.flags.find((flag) => flag.code === 'confirmed_abuse_findings').points, 24);
+  assert.equal(result.flags.find((flag) => flag.code === 'sender_flagged_for_review').points, 8);
+  assert.match(result.flags.find((flag) => flag.code === 'confirmed_abuse_findings').explanation, /2 abuse finding/);
+});
+
 test('hard restrictions override a low score and hold the campaign', () => {
   const suspended = assessCampaignRisk(baseInput({ sender: { accountStatus: 'suspended' } }));
   assert.equal(suspended.riskScore, 0);
@@ -134,6 +151,18 @@ test('campaign assessment, history, and dispatch authorization are owner-scoped 
 
   await assert.rejects(service.latest(ownerB, campaignId), NotFoundException);
   await assert.rejects(service.assessCampaign(ownerB, campaignId), NotFoundException);
+});
+
+test('campaign risk assessment consumes administrator-confirmed findings and active review flags', async () => {
+  const db = new TrustSafetyDatabase();
+  db.campaign.confirmedAbuseFindingCount = 1;
+  db.campaign.senderReviewFlagCount = 1;
+  const assessment = await new TrustSafetyService(db).assessCampaign(ownerA, campaignId);
+  assert.equal(assessment.riskScore, 50);
+  assert.ok(assessment.flags.some((flag) => flag.code === 'confirmed_abuse_findings'));
+  assert.ok(assessment.flags.some((flag) => flag.code === 'sender_flagged_for_review'));
+  assert.match(db.campaignAssessmentSql, /report\.status='resolved' AND report\.decision='confirmed'/);
+  assert.match(db.campaignAssessmentSql, /review_flag\.status='pending'/);
 });
 
 test('validates and appends immutable sender declarations for the owned campaign', async () => {
@@ -184,6 +213,7 @@ test('dispatch authorization blocks holds, suspended senders, and consent change
   db.campaign.accountStatus = 'active';
   db.invalidEligibility = true;
   assert.equal((await service.evaluateDispatchAuthorization(ownerA, campaignId)).reason, 'recipient_consent_or_eligibility_changed');
+  assert.match(db.eligibilitySql, /contact_channel_suppressions/);
 });
 
 test('link and attachment risk checks consume metadata only and never fetch or inspect attachment content', () => {
@@ -206,18 +236,24 @@ class TrustSafetyDatabase {
     };
     this.assessments = [];
     this.invalidEligibility = false;
+    this.confirmedAbuseFindingCount = 0;
+    this.senderReviewFlagCount = 0;
   }
   async transaction(work) { return work({ query: (sql, values = []) => this.execute(sql, values) }); }
   async query(sql, values = []) { return this.execute(sql, values); }
   async execute(sql, values) {
     if (sql.includes('FROM campaigns c JOIN users u') && sql.includes('FOR UPDATE OF c')) {
+      this.campaignAssessmentSql = sql;
       return { rows: this.campaign.id === values[0] && this.campaign.ownerUserId === values[1] ? [{ ...this.campaign, campaignUpdatedAt: this.campaign.updatedAt }] : [] };
     }
     if (sql.includes('FROM campaigns c JOIN users u') && sql.includes('WHERE c.id=$1 AND c.owner_user_id=$2')) {
       return { rows: this.campaign.id === values[0] && this.campaign.ownerUserId === values[1] ? [{ updatedAt: this.campaign.updatedAt, riskHeld: this.campaign.riskHeld, accountStatus: this.campaign.accountStatus }] : [] };
     }
     if (sql.includes('FROM campaign_messages')) return { rows: [{ content: 'Notice without a link.' }] };
-    if (sql.includes('SELECT EXISTS')) return { rows: [{ invalid: this.invalidEligibility }] };
+    if (sql.includes('SELECT EXISTS')) {
+      this.eligibilitySql = sql;
+      return { rows: [{ invalid: this.invalidEligibility }] };
+    }
     if (sql.includes('accountability_declaration AS accountability') && sql.includes('FOR UPDATE')) {
       return { rows: this.campaign.ownerUserId === values[1] ? [{ updatedAt: this.campaign.updatedAt, accountability: this.campaign.accountability }] : [] };
     }

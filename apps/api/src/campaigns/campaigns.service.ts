@@ -18,6 +18,7 @@ type AudienceCandidate = {
   id: string; firstName: string | null; lastName: string | null; phone: string | null; email: string | null;
   normalizedPhone: string | null; normalizedEmail: string | null; customFields: Record<string, unknown>;
   consents: Record<string, string>;
+  suppressions: Record<string, boolean>;
 };
 type CampaignRecipient = {
   contactId: string; firstName: string | null; lastName: string | null; phone: string | null; email: string | null;
@@ -66,6 +67,7 @@ export function allocateCampaignRecipients(
       if (channel === 'email') {
         if (!contact.normalizedEmail || !isEmail(contact.normalizedEmail)) reasons.push('Missing a valid email address.');
       } else if (!contact.normalizedPhone) reasons.push('Missing a valid phone number.');
+      if (contact.suppressions?.[channel]) reasons.push(`${channel} is suppressed for this recipient.`);
       if (contact.consents[channel] !== 'opted_in') {
         const state = contact.consents[channel] ?? 'unknown';
         reasons.push(state === 'opted_out' ? `${channel} consent was withdrawn.` : `${channel} consent is unknown.`);
@@ -292,7 +294,8 @@ export class CampaignsService {
   private async resolveCandidates(queryer: Queryer, ownerUserId: string, audience: CampaignAudienceDto) {
     const columns = `c.id, c.first_name AS "firstName", c.last_name AS "lastName", c.phone, c.email,
       c.normalized_phone AS "normalizedPhone", c.normalized_email AS "normalizedEmail", c.custom_fields AS "customFields",
-      COALESCE((SELECT jsonb_object_agg(cons.channel, cons.state) FROM contact_channel_consents cons WHERE cons.contact_id=c.id), '{}'::jsonb) AS consents`;
+      COALESCE((SELECT jsonb_object_agg(cons.channel, cons.state) FROM contact_channel_consents cons WHERE cons.contact_id=c.id), '{}'::jsonb) AS consents,
+      COALESCE((SELECT jsonb_object_agg(suppression.channel, true) FROM contact_channel_suppressions suppression WHERE suppression.contact_id=c.id), '{}'::jsonb) AS suppressions`;
     let result: { rows: AudienceCandidate[] };
     if (audience.mode === 'manual') {
       if (!audience.contactIds?.length) return [];

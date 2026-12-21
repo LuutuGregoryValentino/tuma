@@ -45,6 +45,8 @@ async function assignedRecipientsMeetCurrentEligibility(queryer: Queryer, campai
        WHERE r.campaign_id=$1 AND r.owner_user_id=$2
          AND (c.archived_at IS NOT NULL
            OR consent.state IS DISTINCT FROM 'opted_in'
+           OR EXISTS (SELECT 1 FROM contact_channel_suppressions suppression
+                      WHERE suppression.contact_id=c.id AND suppression.channel=assigned.channel)
            OR (assigned.channel IN ('sms','whatsapp') AND c.normalized_phone IS NULL)
            OR (assigned.channel='email' AND c.normalized_email IS NULL))
      ) AS invalid`, [campaignId, ownerUserId],
@@ -64,6 +66,7 @@ export class TrustSafetyService {
         businessIdentityApplicable: boolean | null; businessIdentityVerified: boolean | null;
         previousCampaignCount: number; audienceSize: number; accountability: CampaignAccountabilityDto;
         declarationId: string | null; consentEvidenceConsistent: boolean;
+        confirmedAbuseFindingCount: number; senderReviewFlagCount: number;
       }>(
         `SELECT c.id, c.owner_user_id AS "ownerUserId", c.updated_at AS "campaignUpdatedAt", c.channels,
            u.created_at AS "createdAt", u.account_status AS "accountStatus",
@@ -85,6 +88,10 @@ export class TrustSafetyService {
                AND (cc.state IS DISTINCT FROM 'opted_in' OR cc.source IS NULL OR latest_event.event_type IS DISTINCT FROM 'granted' OR latest_event.source IS DISTINCT FROM cc.source)
            ) AS "consentEvidenceConsistent",
            (SELECT count(*)::int FROM campaigns previous WHERE previous.owner_user_id=c.owner_user_id AND previous.id<>c.id) AS "previousCampaignCount",
+           (SELECT count(*)::int FROM abuse_reports report
+             WHERE report.sender_user_id=c.owner_user_id AND report.status='resolved' AND report.decision='confirmed') AS "confirmedAbuseFindingCount",
+           (SELECT count(*)::int FROM trust_safety_sender_review_flags review_flag
+             WHERE review_flag.sender_user_id=c.owner_user_id AND review_flag.status='pending') AS "senderReviewFlagCount",
            (SELECT count(*)::int FROM campaign_recipients r WHERE r.campaign_id=c.id AND r.owner_user_id=c.owner_user_id AND cardinality(r.assigned_channels)>0) AS "audienceSize"
          FROM campaigns c JOIN users u ON u.id=c.owner_user_id
          WHERE c.id=$1 AND c.owner_user_id=$2 FOR UPDATE OF c`, [campaignId, ownerUserId],
@@ -111,6 +118,8 @@ export class TrustSafetyService {
         audienceSize: campaign.audienceSize,
         channels: campaign.channels,
         previousCampaignCount: campaign.previousCampaignCount,
+        confirmedAbuseFindingCount: campaign.confirmedAbuseFindingCount,
+        senderReviewFlagCount: campaign.senderReviewFlagCount,
         // No sent-volume, complaint, or opt-out-spike history exists yet; those rules are skipped.
         payloadMetadata: { linkCount: countLinkReferences(messageResult.rows), attachmentCount: 0 },
         assignedRecipientsMeetConsent: consentAllowed,

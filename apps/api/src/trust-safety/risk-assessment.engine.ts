@@ -25,6 +25,8 @@ export type TrustSafetyRuleSet = {
     missingLawfulBasis: number;
     evidenceUnavailable: number;
     inconsistentDeclaration: number;
+    confirmedAbuseFinding: number;
+    senderReviewFlag: number;
   };
   thresholds: { additionalVerification: number; manualReview: number; hold: number };
   normalVolumeMultiplier: number;
@@ -50,6 +52,8 @@ export const DEFAULT_TRUST_SAFETY_RULES: TrustSafetyRuleSet = {
     missingLawfulBasis: 15,
     evidenceUnavailable: 25,
     inconsistentDeclaration: 25,
+    confirmedAbuseFinding: 25,
+    senderReviewFlag: 25,
   },
   thresholds: { additionalVerification: 25, manualReview: 50, hold: 70 },
   normalVolumeMultiplier: 5,
@@ -70,6 +74,8 @@ export type RiskAssessmentInput = {
   previousCampaignCount?: number | null;
   establishedNormalVolume?: number | null;
   recentSubstantiatedAbuseComplaintCount?: number | null;
+  confirmedAbuseFindingCount?: number | null;
+  senderReviewFlagCount?: number | null;
   repeatedUnusualOptOutOrComplaintSpikes?: boolean | null;
   payloadMetadata?: { linkCount?: number | null; attachmentCount?: number | null } | null;
   assignedRecipientsMeetConsent?: boolean | null;
@@ -138,6 +144,16 @@ export function assessCampaignRisk(
   }
   if ((input.recentSubstantiatedAbuseComplaintCount ?? 0) > 0) {
     add('recent_substantiated_abuse_complaint', rules.points.substantiatedComplaint, 'The sender has recent substantiated abuse complaints.');
+  }
+  const confirmedAbuseFindingCount = nonnegativeCount(input.confirmedAbuseFindingCount);
+  if (confirmedAbuseFindingCount > 0) {
+    add('confirmed_abuse_findings', confirmedAbuseFindingCount * rules.points.confirmedAbuseFinding,
+      `${confirmedAbuseFindingCount} abuse finding(s) were confirmed by an administrator.`);
+  }
+  const senderReviewFlagCount = nonnegativeCount(input.senderReviewFlagCount);
+  if (senderReviewFlagCount > 0) {
+    add('sender_flagged_for_review', senderReviewFlagCount * rules.points.senderReviewFlag,
+      `${senderReviewFlagCount} active Trust & Safety review flag(s) require administrator attention.`);
   }
   if (input.repeatedUnusualOptOutOrComplaintSpikes === true) {
     add('repeated_unusual_spikes', rules.points.repeatedUnusualSpikes, 'The sender has repeated unusual opt-out or complaint spikes.');
