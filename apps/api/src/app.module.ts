@@ -5,6 +5,7 @@ import { AuthModule } from './auth/auth.module';
 import { ContactsModule } from './contacts/contacts.module';
 import { CampaignsModule } from './campaigns/campaigns.module';
 import { TrustSafetyModule } from './trust-safety/trust-safety.module';
+import { DeliveryModule } from './delivery/delivery.module';
 
-@Module({ imports: [DatabaseModule, AuthModule, ContactsModule, CampaignsModule, TrustSafetyModule], controllers: [HealthController] })
+@Module({ imports: [DatabaseModule, AuthModule, ContactsModule, CampaignsModule, TrustSafetyModule, DeliveryModule], controllers: [HealthController] })
 export class AppModule {}

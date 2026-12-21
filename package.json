@@ -10,6 +10,8 @@
     "test:api": "npm run build:api && node --test apps/api/test/*.test.mjs",
     "start": "next start",
     "start:api": "node apps/api/dist/main.js",
+    "worker:sms": "ts-node-dev --respawn --transpile-only --project apps/api/tsconfig.json apps/api/src/delivery/worker-main.ts",
+    "start:worker:sms": "node apps/api/dist/delivery/worker-main.js",
     "lint": "eslint .",
     "db:init": "node scripts/db-init.mjs"
   },

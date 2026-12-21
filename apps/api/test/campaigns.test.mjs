@@ -92,6 +92,7 @@ class CampaignDatabase {
       this.campaigns.splice(index, 1);
       return { rows: [{ id: values[0] }], rowCount: 1 };
     }
+    if (sql.startsWith('SELECT 1 FROM sms_deliveries')) return { rows: [], rowCount: 0 };
     throw new Error(`Unexpected SQL: ${sql.slice(0, 100)}`);
   }
 }

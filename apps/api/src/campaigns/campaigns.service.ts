@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { isEmail } from 'class-validator';
 import type { PoolClient, QueryResultRow } from 'pg';
 import { DatabaseService } from '../database/database.service';
@@ -148,7 +148,13 @@ export class CampaignsService {
   }
 
   async remove(ownerUserId: string, id: string) {
-    const result = await this.database.query('DELETE FROM campaigns WHERE id=$1 AND owner_user_id=$2 AND status=\'draft\' RETURNING id', [id, ownerUserId]);
+    const result = await this.database.query(
+      `DELETE FROM campaigns c WHERE c.id=$1 AND c.owner_user_id=$2 AND c.status='draft'
+       AND NOT EXISTS (SELECT 1 FROM sms_deliveries d WHERE d.campaign_id=c.id AND d.owner_user_id=c.owner_user_id) RETURNING c.id`, [id, ownerUserId]);
+    if (!result.rowCount) {
+      const dispatched = await this.database.query('SELECT 1 FROM sms_deliveries WHERE campaign_id=$1 AND owner_user_id=$2 LIMIT 1', [id, ownerUserId]);
+      if (dispatched.rowCount) throw new ConflictException('A campaign with SMS delivery records cannot be deleted.');
+    }
     if (!result.rowCount) throw new NotFoundException('Draft campaign not found.');
     return { deleted: true };
   }

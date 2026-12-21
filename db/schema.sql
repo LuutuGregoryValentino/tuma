@@ -311,3 +311,43 @@ CREATE UNIQUE INDEX IF NOT EXISTS trust_safety_sender_report_flag_unique
   ON trust_safety_sender_review_flags(sender_user_id, report_id) WHERE report_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS trust_safety_sender_flags_status_idx
   ON trust_safety_sender_review_flags(sender_user_id, status, created_at DESC);
+
+-- SMS dispatch outbox. One row per campaign recipient prevents duplicate dispatches.
+CREATE TABLE IF NOT EXISTS sms_deliveries (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  campaign_id UUID NOT NULL,
+  owner_user_id UUID NOT NULL,
+  contact_id UUID NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'sms' CHECK (channel = 'sms'),
+  destination TEXT NOT NULL CHECK (destination ~ '^\+[1-9][0-9]{7,14}$'),
+  message_content TEXT NOT NULL CHECK (length(btrim(message_content)) BETWEEN 1 AND 1600),
+  provider TEXT NOT NULL CHECK (provider IN ('twilio')),
+  provider_reference TEXT,
+  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sending','sent','delivered','failed','unknown')),
+  attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+  next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  queued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sending_at TIMESTAMPTZ,
+  sent_at TIMESTAMPTZ,
+  delivered_at TIMESTAMPTZ,
+  failed_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT sms_deliveries_campaign_recipient_unique UNIQUE (campaign_id, contact_id),
+  CONSTRAINT sms_deliveries_campaign_owner_fk FOREIGN KEY (campaign_id, owner_user_id) REFERENCES campaigns(id, owner_user_id) ON DELETE RESTRICT,
+  CONSTRAINT sms_deliveries_recipient_owner_fk FOREIGN KEY (contact_id, owner_user_id) REFERENCES contacts(id, owner_user_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS sms_deliveries_queue_idx ON sms_deliveries(next_attempt_at, queued_at) WHERE status='queued';
+CREATE INDEX IF NOT EXISTS sms_deliveries_campaign_status_idx ON sms_deliveries(owner_user_id, campaign_id, status, queued_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS sms_deliveries_provider_reference_unique ON sms_deliveries(provider, provider_reference) WHERE provider_reference IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS sms_delivery_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  delivery_id UUID NOT NULL REFERENCES sms_deliveries(id) ON DELETE CASCADE,
+  event_type TEXT NOT NULL CHECK (event_type IN ('queued','sending','sent','delivered','failed','unknown','retry_scheduled')),
+  provider_event_key TEXT,
+  safe_detail TEXT CHECK (safe_detail IS NULL OR length(safe_detail) <= 500),
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS sms_delivery_events_provider_unique
+  ON sms_delivery_events(delivery_id, provider_event_key) WHERE provider_event_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sms_delivery_events_history_idx ON sms_delivery_events(delivery_id, occurred_at, id);

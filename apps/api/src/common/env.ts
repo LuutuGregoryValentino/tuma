@@ -17,6 +17,8 @@ function loadRootEnvironment() {
 
 loadRootEnvironment();
 
+const optionalText = (value: unknown) => typeof value === 'string' && value.trim() === '' ? undefined : value;
+
 const schema = z.object({
   DATABASE_URL: z.string().url(),
   INTERNAL_ASSERTION_PUBLIC_KEY: z.string().min(1),
@@ -26,6 +28,12 @@ const schema = z.object({
   CORS_ORIGIN: z.string().default('http://localhost:3000'),
   GEMINI_API_KEY: z.preprocess((value) => typeof value === 'string' && value.trim() === '' ? undefined : value, z.string().min(1).optional()),
   GEMINI_MODEL: z.string().regex(/^[a-zA-Z0-9.-]{1,80}$/).default('gemini-3.5-flash-lite'),
+  SMS_PROVIDER: z.enum(['twilio']).default('twilio'),
+  TWILIO_ACCOUNT_SID: z.preprocess(optionalText, z.string().regex(/^AC[a-fA-F0-9]{32}$/).optional()),
+  TWILIO_AUTH_TOKEN: z.preprocess(optionalText, z.string().min(1).optional()),
+  TWILIO_FROM: z.preprocess(optionalText, z.string().regex(/^(?:\+[1-9]\d{7,14}|[A-Za-z][A-Za-z0-9 ]{1,10})$/).optional()),
+  TWILIO_MESSAGING_SERVICE_SID: z.preprocess(optionalText, z.string().regex(/^MG[a-fA-F0-9]{32}$/).optional()),
+  SMS_STATUS_CALLBACK_URL: z.preprocess(optionalText, z.string().url().refine((value) => new URL(value).protocol === 'https:', 'SMS status callback URL must use HTTPS.').optional()),
 });
 
 export function getApiEnv() {
@@ -38,5 +46,11 @@ export function getApiEnv() {
     CORS_ORIGIN: process.env.API_CORS_ORIGIN,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     GEMINI_MODEL: process.env.GEMINI_MODEL,
+    SMS_PROVIDER: process.env.SMS_PROVIDER,
+    TWILIO_ACCOUNT_SID: process.env.TWILIO_ACCOUNT_SID,
+    TWILIO_AUTH_TOKEN: process.env.TWILIO_AUTH_TOKEN,
+    TWILIO_FROM: process.env.TWILIO_FROM,
+    TWILIO_MESSAGING_SERVICE_SID: process.env.TWILIO_MESSAGING_SERVICE_SID,
+    SMS_STATUS_CALLBACK_URL: process.env.SMS_STATUS_CALLBACK_URL,
   });
 }
